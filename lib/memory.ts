@@ -165,6 +165,7 @@ export async function callStheno(
     ],
     temperature,
     max_tokens: maxTokens,
+    reasoning_effort: 'none',
     stream: false,
   });
 
@@ -208,7 +209,7 @@ export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
   }
 }
 
-export const MODEL_ID = 'Sao10K/L3-8B-Stheno-v3.2';
+export const MODEL_ID = 'qwen/qwen3.8-flash';
 
 /**
  * Director mode helper. When the user sends a bare action label with no

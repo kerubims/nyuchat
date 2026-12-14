@@ -69,6 +69,7 @@ CRITICAL RULES:
         ],
         temperature: 0.85,
         max_tokens: 900,
+        reasoning_effort: 'none',
       }),
     });
 

@@ -49,6 +49,7 @@ JSON FIELD SPECIFICATION:
         ],
         temperature: 0.8,
         max_tokens: 1800,
+        reasoning_effort: 'none',
       }),
     });
 
