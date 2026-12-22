@@ -209,7 +209,7 @@ export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
   }
 }
 
-export const MODEL_ID = 'qwen/qwen3.8-flash';
+export const MODEL_ID = 'zai-org/glm-5.3-flash';
 
 /**
  * Director mode helper. When the user sends a bare action label with no

@@ -166,7 +166,7 @@ export async function POST(req: Request) {
     stream: true,
     stream_options: { include_usage: true },
     temperature: Math.max(0.1, Math.min(1.5, temperature)),
-    max_tokens: 250,
+    max_tokens: 400,
     reasoning_effort: 'none',
   };
 
@@ -217,7 +217,7 @@ export async function POST(req: Request) {
             if (parsed.usage) {
               promptTokens = parsed.usage.prompt_tokens || 0;
               completionTokens = parsed.usage.completion_tokens || 0;
-              costUSD = (promptTokens * 0.00000015) + (completionTokens * 0.00000047);
+              costUSD = (promptTokens * 0.00000015) + (completionTokens * 0.00000050);
             }
             const token = parsed.choices?.[0]?.delta?.content;
             if (token) {
@@ -243,7 +243,7 @@ export async function POST(req: Request) {
         if (promptTokens === 0) {
           promptTokens = Math.ceil((ctx.system.length + JSON.stringify(ctx.messages).length) / 4);
           completionTokens = Math.ceil(cleaned.length / 4);
-          costUSD = (promptTokens * 0.00000015) + (completionTokens * 0.00000047);
+          costUSD = (promptTokens * 0.00000015) + (completionTokens * 0.00000050);
         }
 
         await prisma.chatSession.update({
