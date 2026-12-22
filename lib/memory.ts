@@ -137,8 +137,13 @@ export async function benchmarkRag(
   };
 }
 
-// --- LLM helper (Stheno via Novita) ---------------------------------------
-const NOVITA_URL = 'https://api.novita.ai/v3/openai/chat/completions';
+// --- LLM helper (OpenAI-compatible; Novita default, override via AI_* env) ---
+const AI_BASE_URL = (process.env.AI_BASE_URL ?? 'https://api.novita.ai/v3/openai').replace(/\/+$/, '');
+export const CHAT_URL = `${AI_BASE_URL}/chat/completions`;
+export const MODEL_ID = process.env.AI_MODEL_ID ?? 'zai-org/glm-5.3-flash';
+export function getAiKey(): string | undefined {
+  return process.env.AI_API_KEY || process.env.NOVITA_API_KEY;
+}
 
 export interface SthenoOptions {
   temperature?: number;
@@ -155,8 +160,8 @@ export async function callStheno(
   maxTokens = 350,
   system?: string
 ): Promise<string> {
-  const key = process.env.NOVITA_API_KEY;
-  if (!key) throw new Error('NOVITA_API_KEY not set');
+  const key = getAiKey();
+  if (!key) throw new Error('AI_API_KEY not set');
   const body = JSON.stringify({
     model: MODEL_ID,
     messages: [
@@ -172,7 +177,7 @@ export async function callStheno(
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(NOVITA_URL, {
+      const res = await fetch(CHAT_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body,
@@ -208,8 +213,6 @@ export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
     return null;
   }
 }
-
-export const MODEL_ID = 'zai-org/glm-5.3-flash';
 
 /**
  * Director mode helper. When the user sends a bare action label with no

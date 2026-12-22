@@ -11,6 +11,9 @@ services:
       - "9010:3000"
     volumes:
       - ./onnx:/app/onnx:ro
+    env_file:
+      - path: .env
+        required: false
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgresql://postgres:shared_postgres_secret_2026@shared-postgres:5432/nyuchat?schema=public

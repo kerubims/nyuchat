@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { MODEL_ID } from '@/lib/memory';
+import { CHAT_URL, getAiKey, MODEL_ID } from '@/lib/memory';
 
 export async function POST(req: Request) {
   try {
@@ -8,9 +8,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Prompt is required' }, { status: 400 });
     }
 
-    const novitaKey = process.env.NOVITA_API_KEY;
-    if (!novitaKey) {
-      return NextResponse.json({ error: 'NOVITA_API_KEY is not configured' }, { status: 500 });
+    const aiKey = getAiKey();
+    if (!aiKey) {
+      return NextResponse.json({ error: 'AI_API_KEY is not configured' }, { status: 500 });
     }
 
     const systemPrompt = `You are an elite narrative author and character designer for immersive stateful roleplay.
@@ -35,11 +35,11 @@ JSON FIELD SPECIFICATION:
   "example_dialogue": "User: {{user}}: What are you doing here?\\n{{char}}: *Looks up startled, a faint blush appearing.*\\nOh— I... I was just thinking about earlier. I didn't hear you come in."
 }`;
 
-    const res = await fetch('https://api.novita.ai/v3/openai/chat/completions', {
+    const res = await fetch(CHAT_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${novitaKey}`,
+        Authorization: `Bearer ${aiKey}`,
       },
       body: JSON.stringify({
         model: MODEL_ID,

@@ -1,10 +1,9 @@
 import { prisma } from '@/lib/db';
 import { assemble, compressSummary, RECENT_TURNS } from '@/lib/rag';
-import { extractAndStoreFacts, MODEL_ID } from '@/lib/memory';
+import { extractAndStoreFacts, CHAT_URL, getAiKey, MODEL_ID } from '@/lib/memory';
 import { updateSceneState, generateTitle } from '@/lib/state';
 
 // Streaming chat completion (SSE). PRD §6.6: Stheno TTFT < 1.0s.
-const NOVITA_URL = 'https://api.novita.ai/v3/openai/chat/completions';
 
 export async function POST(req: Request) {
   const {
@@ -200,18 +199,21 @@ export async function POST(req: Request) {
     reasoning_effort: 'none',
   };
 
-  const nRes = await fetch(NOVITA_URL, {
+  const apiKey = getAiKey();
+  if (!apiKey) return Response.json({ error: 'AI_API_KEY not configured' }, { status: 500 });
+
+  const nRes = await fetch(CHAT_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.NOVITA_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
   });
 
   if (!nRes.ok) {
     const errText = await nRes.text();
-    return Response.json({ error: `Novita API error: ${errText}` }, { status: 500 });
+    return Response.json({ error: `AI API error: ${errText}` }, { status: 500 });
   }
 
   const encoder = new TextEncoder();

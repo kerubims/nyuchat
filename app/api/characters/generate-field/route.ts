@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { MODEL_ID } from '@/lib/memory';
+import { CHAT_URL, getAiKey, MODEL_ID } from '@/lib/memory';
 
 export async function POST(req: Request) {
   try {
@@ -8,9 +8,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Field is required' }, { status: 400 });
     }
 
-    const novitaKey = process.env.NOVITA_API_KEY;
-    if (!novitaKey) {
-      return NextResponse.json({ error: 'NOVITA_API_KEY is not configured' }, { status: 500 });
+    const aiKey = getAiKey();
+    if (!aiKey) {
+      return NextResponse.json({ error: 'AI_API_KEY is not configured' }, { status: 500 });
     }
 
     let instruction = '';
@@ -55,11 +55,11 @@ CRITICAL RULES:
 2. Do NOT wrap in JSON, quotes, or markdown code blocks (no \`\`\`text).
 3. Ensure high narrative quality, rich detail, and complete consistency with the character's existing context.`;
 
-    const res = await fetch('https://api.novita.ai/v3/openai/chat/completions', {
+    const res = await fetch(CHAT_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${novitaKey}`,
+        Authorization: `Bearer ${aiKey}`,
       },
       body: JSON.stringify({
         model: MODEL_ID,
