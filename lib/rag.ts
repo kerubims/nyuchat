@@ -4,7 +4,7 @@ import { retrieveFacts, callStheno, MODEL_ID } from './memory';
 // PRD §7: Working Memory (in-context) = system prompt + retrieved facts +
 // recent N turns + global summary. Episodic summary compressed every N msgs.
 
-const RECENT_TURNS = 8; // Keep 8 turns (16 user+assistant messages) verbatim in-context
+export const RECENT_TURNS = 8; // Keep 8 turns (16 user+assistant messages) verbatim in-context
 const SUMMARY_EVERY = 6; // Compress once this many turns accumulate past summary
 
 export interface AssembledContext {
@@ -167,13 +167,27 @@ export async function compressSummary(
     .join('\n\n');
 
   const sys = prevSummary
-    ? `You maintain a running summary of a roleplay. Update the existing summary with the new exchange. Keep it under 120 words. Preserve names, relationships, locations, key decisions, and the emotional state of the characters. Plain prose, no headers.`
-    : `Summarize this roleplay opening in under 120 words. Preserve names, relationships, locations, key decisions, and the emotional state of the characters. Plain prose, no headers.`;
+    ? `You maintain a running summary of a roleplay. Update it with the new exchange. Keep it under 250 words. Plain prose, no headers.
+
+Follow this priority when deciding what to keep, in order:
+1. NAMES and RELATIONSHIPS — who is present and how they connect.
+2. CONCRETE SCENE DETAIL — clothing, physical positions, what characters are touching or holding, time of day, named objects. Narration later refers back to these anchors, so losing them creates continuity errors.
+3. KEY DECISIONS and the emotional state of each character.
+
+Only compress dialogue that repeats a point already covered.`
+    : `Summarize this roleplay opening in under 250 words. Plain prose, no headers.
+
+Follow this priority when deciding what to keep, in order:
+1. NAMES and RELATIONSHIPS — who is present and how they connect.
+2. CONCRETE SCENE DETAIL — clothing, physical positions, what characters are touching or holding, time of day, named objects. Narration later refers back to these anchors, so losing them creates continuity errors.
+3. KEY DECISIONS and the emotional state of each character.
+
+Only compress dialogue that repeats a point already covered.`;
 
   const txt = await callStheno(
     `${sys}\n\n${prevSummary ? `EXISTING SUMMARY:\n${prevSummary}\n` : ''}NEW EXCHANGE:\n${transcript}\n\nUpdated summary:`,
     0.3,
-    500
+    600
   );
   return txt || prevSummary || '';
 }
@@ -206,12 +220,37 @@ export async function assemble(args: {
 
   let summary = session.global_summary;
   const beyond = Math.max(0, all.length - RECENT_TURNS * 2);
-  if (beyond >= SUMMARY_EVERY * 2) {
-    const old = all.slice(0, beyond);
+  // Compress only the messages accumulated since the last summary checkpoint.
+  // Slicing from message zero fed the entire history into compressSummary every
+  // request, blowing past Stheno's 8192-token ceiling on long sessions and
+  // stalling the checkpoint forever.
+  let start = 0;
+  let orphanedCp = false;
+  if (session.summary_upto_msg_id) {
+    const cpIdx = all.findIndex((m) => m.id === session.summary_upto_msg_id);
+    if (cpIdx >= 0) {
+      start = cpIdx + 1;
+    } else {
+      // Orphaned checkpoint: branch copied the parent's summary_upto_msg_id but
+      // forked the messages with fresh ids. The carried summary already covers
+      // the forked history, so re-compressing it all would just overflow. Rebase
+      // the checkpoint at the head of the recent window and let new messages
+      // accumulate normally from here.
+      orphanedCp = true;
+      start = beyond;
+    }
+  }
+  const old = all.slice(start, beyond);
+  if (orphanedCp) {
+    await prisma.chatSession.update({
+      where: { id: args.sessionId },
+      data: { summary_upto_msg_id: all[beyond - 1]?.id ?? null },
+    });
+  } else if (beyond > start && old.length >= SUMMARY_EVERY * 2) {
     summary = await compressSummary(args.sessionId, old, session.global_summary);
     await prisma.chatSession.update({
       where: { id: args.sessionId },
-      data: { global_summary: summary, msg_since_summary: 0 },
+      data: { global_summary: summary, msg_since_summary: 0, summary_upto_msg_id: old[old.length - 1]?.id ?? null },
     });
     // DO NOT delete chat messages from DB so chat history remains completely intact!
   }

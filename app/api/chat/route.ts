@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/db';
-import { assemble } from '@/lib/rag';
+import { assemble, compressSummary, RECENT_TURNS } from '@/lib/rag';
 import { extractAndStoreFacts, MODEL_ID } from '@/lib/memory';
 import { updateSceneState, generateTitle } from '@/lib/state';
 
@@ -111,12 +111,42 @@ export async function POST(req: Request) {
       }
     }
 
-    // Reset episodic summary and scene state since storyline was edited
+    // Rollback the episodic summary to the edit point instead of dropping it.
+    // If the summary checkpoint survived the delete, the summary still
+    // describes intact history and is kept. If the checkpoint was inside the
+    // deleted region, the summary is rebuilt from the surviving messages.
+    const remaining = await prisma.chatMessage.findMany({
+      where: { chat_session_id: sessionId },
+      orderBy: { created_at: 'asc' },
+    });
+    const cpSurvived = session.summary_upto_msg_id
+      ? remaining.some((m) => m.id === session.summary_upto_msg_id)
+      : false;
+
+    let nextSummary: string | null = session.global_summary;
+    let nextCheckpoint: string | null = session.summary_upto_msg_id;
+
+    if (cpSurvived) {
+      // Summary describes history that is still intact.
+      nextSummary = session.global_summary;
+      nextCheckpoint = session.summary_upto_msg_id;
+    } else if (session.global_summary && remaining.length > RECENT_TURNS * 2) {
+      // Checkpoint was inside the deleted region -> rebuild from scratch.
+      const old = remaining.slice(0, remaining.length - RECENT_TURNS * 2);
+      nextSummary = await compressSummary(sessionId, old, null);
+      nextCheckpoint = old[old.length - 1]?.id ?? null;
+    } else {
+      // Too little history left to summarise.
+      nextSummary = null;
+      nextCheckpoint = null;
+    }
+
     await prisma.chatSession.update({
       where: { id: sessionId },
       data: {
-        global_summary: null,
-        current_state: `Location: living room | Time: evening | Actors: ${session.character.name}, User`,
+        global_summary: nextSummary,
+        summary_upto_msg_id: nextCheckpoint,
+        current_state: `Location: unspecified | Time: evening | Actors: ${session.character.name}, User`,
         msg_since_summary: 0,
       },
     });
@@ -207,7 +237,8 @@ export async function POST(req: Request) {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith(':')) continue;
           if (trimmed === 'data: [DONE]') {
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            // Deferred: emitted after the final trimmed text below so the
+            // client applies the sentence-truncation replacement first.
             continue;
           }
           if (!trimmed.startsWith('data: ')) continue;
@@ -231,7 +262,24 @@ export async function POST(req: Request) {
       }
 
       if (full.trim()) {
-        const cleaned = full;
+        // Truncate at the last complete sentence so a reply hitting the token
+        // ceiling never leaves a fragment hanging ("*Her touch grows"). A
+        // trailing partial action block gets dropped to keep the 80:20 dialogue
+        // ratio intact instead of leaving narration dominant.
+        const cleaned = (() => {
+          const t = full.trimEnd();
+          if (/[.!?*'"]$/.test(t)) return t;
+          const last = Math.max(t.lastIndexOf('.'), t.lastIndexOf('!'), t.lastIndexOf('?'));
+          if (last <= 0) return t;
+          let cut = t.slice(0, last + 1);
+          const opens = (cut.match(/\*/g) ?? []).length;
+          if (opens % 2 !== 0) {
+            const star = cut.lastIndexOf('*');
+            const before = cut.slice(0, star).trimEnd();
+            if (before.length > 0 && /[.!?]$/.test(before)) cut = before;
+          }
+          return cut;
+        })();
         const savedMsg = await prisma.chatMessage.create({
           data: {
             chat_session_id: sessionId,
@@ -278,8 +326,13 @@ export async function POST(req: Request) {
             }
           }).catch(console.error);
         }
+
+        // Replace the raw streamed text with the sentence-trimmed version so what
+        // the user sees matches what is stored.
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ final: cleaned })}\n\n`));
       }
 
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       controller.close();
     },
   });
