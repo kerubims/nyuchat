@@ -8,9 +8,13 @@ import { SidebarSimple, Brain, Coins, BookOpen, Circle, PencilSimple } from '@ph
 
 import { SessionSidebar } from '@/components/chat/SessionSidebar';
 import { ChatMessage } from '@/components/chat/ChatMessage';
+import { MessageGroup } from '@/components/chat/MessageGroup';
+import { CastDrawer } from '@/components/chat/CastDrawer';
+import { useChatStream } from '@/lib/chat/useChatStream';
+import type { UiActor, UiMessage } from '@/lib/chat/uiTypes';
 import { ChatInput } from '@/components/chat/ChatInput';
 import { TokenModal } from '@/components/chat/TokenModal';
-import { RagInspectorModal } from '@/components/chat/RagInspectorModal';
+import { RagInspectorModal, type RagInspectorState } from '@/components/chat/RagInspectorModal';
 import { StoryViewerModal } from '@/components/chat/StoryViewerModal';
 
 /** Safe UUID generator — works on HTTP (non-secure) contexts too */
@@ -36,13 +40,7 @@ type Character = {
   scenario: string;
 };
 
-type Message = {
-  id?: string;
-  sender: 'user' | 'assistant' | 'system';
-  content: string;
-  isStreaming?: boolean;
-  isRegenerating?: boolean;
-};
+type Message = UiMessage;
 
 type Session = {
   id: string;
@@ -54,6 +52,7 @@ type Session = {
   total_cost_usd?: number;
   parent_session_id?: string | null;
   branch_label?: string | null;
+  castSummary?: { presentNames: string[]; npcCount: number; totalActors: number };
 };
 
 type Fact = {
@@ -85,7 +84,9 @@ export default function DedicatedChatRoom() {
   const [messages, setMessages] = useState<Message[]>([]);
 
   // Settings
-  const [temperature, setTemperature] = useState<number>(0.8);
+  const [temperature, setTemperature] = useState<number>(0.9);
+  const [actors, setActors] = useState<UiActor[]>([]);
+  const [castOpen, setCastOpen] = useState(false);
 
   // Editing state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -99,7 +100,7 @@ export default function DedicatedChatRoom() {
 
   // UI state & Modals
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [streaming, setStreaming] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [loading, setLoading] = useState(true);
 
   const [showTokenModal, setShowTokenModal] = useState(false);
@@ -107,24 +108,37 @@ export default function DedicatedChatRoom() {
   const [showStoryModal, setShowStoryModal] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
-  const [ragState, setRagState] = useState<{
-    global_summary: string | null;
-    current_state: string | null;
-    facts: Fact[];
-  }>({
+  const [ragState, setRagState] = useState<RagInspectorState>({
     global_summary: null,
     current_state: null,
     facts: [],
+  });
+
+  const { streaming, run: runChatStream } = useChatStream({
+    onUsage: (usageEvent) =>
+      setUsage((prev) => ({
+        promptTokens: prev.promptTokens + usageEvent.prompt_tokens,
+        completionTokens: prev.completionTokens + usageEvent.completion_tokens,
+        totalCost: Number((prev.totalCost + (usageEvent.cost_usd || 0)).toFixed(6)),
+      })),
+    onActors: (nextActors) =>
+      setActors((prev) => {
+        const byId = new Map(prev.map((actor) => [actor.id, actor]));
+        for (const actor of nextActors) byId.set(actor.id, { ...byId.get(actor.id), ...actor });
+        return [...byId.values()];
+      }),
+    onError: setChatError,
   });
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   // Scroll ONLY the message list container so header is 100% permanently fixed
   useEffect(() => {
-    if (messagesContainerRef.current) {
-      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
-    }
-  }, [messages, streaming]);
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 220;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [messages]);
 
   const loadCharacter = useCallback(async () => {
     const res = await fetch(`/api/characters/${characterId}`);
@@ -157,6 +171,7 @@ export default function DedicatedChatRoom() {
       const data = await res.json();
       const loadedMsgs = (data.messages || []).map((m: { id?: string; sender: string; content: string }) => ({ ...m, id: m.id || safeUUID() }));
       setMessages(loadedMsgs);
+      setActors(data.actors ?? []);
       setUsage({
         promptTokens: data.session?.total_prompt_tokens || 0,
         completionTokens: data.session?.total_completion_tokens || 0,
@@ -175,7 +190,8 @@ export default function DedicatedChatRoom() {
     const s = await res.json();
     await loadSessions();
     setActiveSessionId(s.id);
-    setMessages([{ id: safeUUID(), sender: 'assistant', content: character.greeting }]);
+    setActors(s.actors ?? []);
+    await openSession(s.id, true);
     setUsage({ promptTokens: 0, completionTokens: 0, totalCost: 0 });
   }, [character, loadSessions]);
 
@@ -251,11 +267,19 @@ export default function DedicatedChatRoom() {
   const handleCopy20Chats = useCallback(() => {
     const last20 = messages.slice(-20);
     const text = last20
-      .map((m) => `[${m.sender === 'user' ? 'User' : character?.name || 'AI'}]: ${m.content}`)
+      .map((m) => {
+        if (m.sender === 'user') return `[User]: ${m.content}`;
+        if (m.blocks?.length) {
+          return m.blocks
+            .map((block) => `[${actors.find((actor) => actor.id === block.actor_id)?.display_name ?? block.raw_label ?? character?.name ?? 'AI'}]: ${block.content}`)
+            .join('\n');
+        }
+        return `[${character?.name || 'AI'}]: ${m.content}`;
+      })
       .join('\n\n');
     const fullExport = `=== CHAT DEBUG (LAST 20 MESSAGES) ===\nSession: ${activeSessionId}\nCharacter: ${character?.name}\nTime: ${new Date().toLocaleString()}\n\n${text}`;
     navigator.clipboard.writeText(fullExport);
-  }, [messages, character, activeSessionId]);
+  }, [messages, character, activeSessionId, actors]);
 
   const handleCopyFacts = useCallback(async () => {
     if (!activeSessionId) return;
@@ -301,224 +325,82 @@ export default function DedicatedChatRoom() {
 
   const handleSendMessage = async (text: string) => {
     if (!activeSessionId || !text.trim() || streaming) return;
-
-    let currentEditId: string | null = null;
-    if (editingMessageId !== null && editingMessageId !== undefined && editingMessageId !== '') {
-      currentEditId = editingMessageId;
-      setEditingMessageId(null);
-    }
-
+    const currentEditId = editingMessageId || null;
+    if (currentEditId) setEditingMessageId(null);
     const content = text.trim();
     const newUserMsgId = safeUUID();
-
+    const assistantId = safeUUID();
+    const addressedActorIds = actors
+      .filter((actor) => actor.kind !== 'user' && new RegExp(`@${actor.display_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(content))
+      .map((actor) => actor.id);
     setMessages((m) => {
       let base = m;
       if (currentEditId) {
         const targetIndex = m.findIndex((x) => x.id === currentEditId);
-        if (targetIndex !== -1) {
-          base = m.slice(0, targetIndex);
-        }
+        if (targetIndex !== -1) base = m.slice(0, targetIndex);
       }
-      return [...base, { id: newUserMsgId, sender: 'user', content }];
+      return [
+        ...base,
+        { id: newUserMsgId, sender: 'user', content },
+        { id: assistantId, sender: 'assistant', content: '', blocks: [], isStreaming: true },
+      ];
     });
     setChatError(null);
-    setStreaming(true);
-
-    let res: Response;
-    try {
-      res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: activeSessionId,
-          message: content,
-          temperature,
-          editMessageId: currentEditId || undefined,
-          clientMsgId: newUserMsgId,
-        }),
-      });
-    } catch {
-      setChatError('Connection failed. Your message is saved — try again.');
-      setStreaming(false);
-      return;
-    }
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => null);
-      setChatError(err?.error ?? `Server returned ${res.status}. Your message is saved — try again.`);
-      setStreaming(false);
-      return;
-    }
-
-    const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    let acc = '';
-    const id = safeUUID();
-
-    let currentId = id;
-    setMessages((m) => [...m, { id, sender: 'assistant', content: '', isStreaming: true }]);
-
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split('\n\n');
-        buf = lines.pop() ?? '';
-        for (const line of lines) {
-          const payload = line.replace(/^data:\s*/, '').trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const j: {
-              token?: string;
-              final?: string;
-              messageId?: string;
-              error?: string;
-              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number | null };
-            } = JSON.parse(payload);
-            if (j.error) {
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc + `\n\n[error: ${j.error}]`, isStreaming: false } : x)));
-            }
-            if (!j.error && j.final) {
-              acc = j.final;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: j.final! } : x)));
-            }
-            if (!j.error && j.messageId) {
-              const targetId = j.messageId;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, id: targetId } : x)));
-              currentId = targetId;
-            }
-            if (!j.error && j.token) {
-              acc += j.token;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc } : x)));
-            }
-            if (!j.error && j.usage) {
-              setUsage((prev) => ({
-                promptTokens: prev.promptTokens + j.usage!.prompt_tokens,
-                completionTokens: prev.completionTokens + j.usage!.completion_tokens,
-                totalCost: Number((prev.totalCost + (j.usage!.cost_usd || 0)).toFixed(6)),
-              }));
-            }
-          } catch {
-            /* keepalive */
-          }
-        }
-      }
-    } finally {
-      setMessages((m) => m.map((x) => ({ ...x, isStreaming: false, isRegenerating: false })));
-      setStreaming(false);
-      void loadSessions(); // pick up auto-title rename
+    const ok = await runChatStream({
+      assistantId,
+      setMessages,
+      payload: {
+        sessionId: activeSessionId,
+        message: content,
+        temperature,
+        editMessageId: currentEditId || undefined,
+        clientMsgId: newUserMsgId,
+        addressedActorIds: addressedActorIds.length ? addressedActorIds : undefined,
+      },
+    });
+    if (ok) {
+      setLiveAnnouncement('Reply complete');
+      const actorsRes = await fetch(`/api/sessions/${activeSessionId}/actors`);
+      if (actorsRes.ok) setActors((await actorsRes.json()).actors ?? []);
+      void loadSessions();
     }
   };
 
   const handleRegenerate = async (assistantMessageId: string) => {
-    // Only the LAST assistant message may be regenerated: regenerating an earlier
-    // one deletes every message after it (including user messages) via
-    // deleteFromMessageOnward(), causing permanent data loss.
     const targetIndex = messages.findIndex((m) => m.id === assistantMessageId);
     if (targetIndex === -1 || streaming || !activeSessionId) return;
     const isLastAssistant =
       messages[targetIndex].sender === 'assistant' &&
       !messages.slice(targetIndex + 1).some((m) => m.sender === 'assistant');
     if (!isLastAssistant) return;
-
-    // Snapshot original message so UI can be restored if the request fails
-    // (previously a 400 left a permanent "Regenerating response..." placeholder).
     const original = messages[targetIndex];
-
     const newAssistantId = safeUUID();
     setChatError(null);
-    setStreaming(true);
-
-    // Atomically replace target assistant message with a new empty streaming message
     setMessages((m) => {
       const idx = m.findIndex((x) => x.id === assistantMessageId);
       if (idx === -1) return m;
-      const base = m.slice(0, idx);
-      return [...base, { id: newAssistantId, sender: 'assistant', content: '', isStreaming: true, isRegenerating: true }];
+      return [
+        ...m.slice(0, idx),
+        { id: newAssistantId, sender: 'assistant', content: '', blocks: [], isStreaming: true, isRegenerating: true },
+      ];
     });
-
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const ok = await runChatStream({
+      assistantId: newAssistantId,
+      setMessages,
+      payload: {
         sessionId: activeSessionId,
         regenerateMessageId: assistantMessageId,
         temperature,
-      }),
+      },
     });
-
-    if (!res.ok) {
-      // Restore original message; the server rejected the regenerate request
-      // (e.g. no preceding user message) so nothing was deleted server-side.
-      const err = await res.json().catch(() => null);
+    if (!ok) {
       setMessages((m) => {
         const idx = m.findIndex((x) => x.id === newAssistantId);
         if (idx === -1) return m;
-        const restored = { ...original, isStreaming: false, isRegenerating: false };
-        return [...m.slice(0, idx), restored, ...m.slice(idx + 1)];
+        return [...m.slice(0, idx), { ...original, isStreaming: false, isRegenerating: false }, ...m.slice(idx + 1)];
       });
-      setChatError(err?.error ?? `Regenerate failed (status ${res.status}).`);
-      setStreaming(false);
-      return;
-    }
-
-    const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    let acc = '';
-
-    let currentId = newAssistantId;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split('\n\n');
-        buf = lines.pop() ?? '';
-        for (const line of lines) {
-          const payload = line.replace(/^data:\s*/, '').trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const j: {
-              token?: string;
-              final?: string;
-              messageId?: string;
-              error?: string;
-              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number | null };
-            } = JSON.parse(payload);
-            if (j.error) {
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc + `\n\n[error: ${j.error}]`, isStreaming: false, isRegenerating: false } : x)));
-            }
-            if (!j.error && j.final) {
-              acc = j.final;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: j.final! } : x)));
-            }
-            if (!j.error && j.messageId) {
-              const targetId = j.messageId;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, id: targetId } : x)));
-              currentId = targetId;
-            }
-            if (!j.error && j.token) {
-              acc += j.token;
-              setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc } : x)));
-            }
-            if (!j.error && j.usage) {
-              setUsage((prev) => ({
-                promptTokens: prev.promptTokens + j.usage!.prompt_tokens,
-                completionTokens: prev.completionTokens + j.usage!.completion_tokens,
-                totalCost: Number((prev.totalCost + (j.usage!.cost_usd || 0)).toFixed(6)),
-              }));
-            }
-          } catch {
-            /* keepalive */
-          }
-        }
-      }
-    } finally {
-      setMessages((m) => m.map((x) => ({ ...x, isStreaming: false, isRegenerating: false })));
-      setStreaming(false);
+    } else {
+      setLiveAnnouncement('Reply complete');
     }
   };
 
@@ -591,6 +473,22 @@ export default function DedicatedChatRoom() {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
+              onClick={() => setCastOpen(true)}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 text-xs font-medium transition-colors"
+              title="Cast and NPCs"
+            >
+              <span className="flex -space-x-1">
+                {actors.filter((actor) => actor.status === 'present' && actor.kind !== 'user').slice(0, 4).map((actor) => (
+                  <span key={actor.id} className="grid h-5 w-5 place-items-center rounded-full border border-zinc-950 bg-zinc-700 text-[9px] font-semibold">
+                    {actor.display_name.slice(0, 1)}
+                  </span>
+                ))}
+              </span>
+              <span className="hidden sm:inline">
+                Cast {actors.filter((actor) => actor.kind === 'npc').length ? `· ${actors.filter((actor) => actor.kind === 'npc').length} NPC` : ''}
+              </span>
+            </button>
+            <button
               onClick={() => setShowStoryModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 text-xs font-medium transition-colors"
               title="Story Journal"
@@ -639,18 +537,22 @@ export default function DedicatedChatRoom() {
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ type: 'spring', stiffness: 120, damping: 20 }}
                 >
-                  <ChatMessage
-                    id={m.id || `msg-${i}`}
-                    role={m.sender === 'user' ? 'user' : 'assistant'}
-                    content={m.content}
-                    characterName={m.sender === 'assistant' ? character.name : undefined}
-                    avatarUrl={m.sender === 'assistant' ? character.avatar_url : undefined}
-                    isStreaming={m.isStreaming}
-                    isRegenerating={m.isRegenerating}
-                    onRegenerate={m.sender === 'assistant' ? handleRegenerate : undefined}
-                    onEdit={m.sender === 'user' ? handleEditRequest : undefined}
-                    onBranch={m.sender === 'assistant' ? handleBranch : undefined}
-                  />
+                  {m.sender === 'assistant' ? (
+                    <MessageGroup
+                      message={m}
+                      actors={actors}
+                      previousSpeakerIds={(messages[i - 1]?.blocks ?? []).map((block) => block.actor_id ?? '')}
+                      onRegenerate={handleRegenerate}
+                      onBranch={handleBranch}
+                    />
+                  ) : (
+                    <ChatMessage
+                      id={m.id || `msg-${i}`}
+                      role="user"
+                      content={m.content}
+                      onEdit={handleEditRequest}
+                    />
+                  )}
                 </motion.div>
               ))}
             </AnimatePresence>
@@ -683,10 +585,20 @@ export default function DedicatedChatRoom() {
               onCopyFacts={handleCopyFacts}
               editingMessageId={editingMessageId}
               onCancelEdit={handleCancelEdit}
+              actorNames={actors.filter((actor) => actor.kind !== 'user').map((actor) => actor.display_name)}
             />
           </div>
         </footer>
       </section>
+
+      <div aria-live="polite" className="sr-only">{liveAnnouncement}</div>
+      <CastDrawer
+        open={castOpen}
+        actors={actors}
+        sessionId={activeSessionId}
+        onClose={() => setCastOpen(false)}
+        onActorsChange={setActors}
+      />
 
       {/* Modals */}
       <TokenModal isOpen={showTokenModal} onClose={() => setShowTokenModal(false)} usage={usage} />

@@ -16,7 +16,7 @@ export default function NewCharacter() {
     backstory: '',
     key_memories: '',
     scenario: '',
-    response_directives: '1. Keep responses dialogue-dominant (80% dialogue, 20% action tags).\n2. Maintain concise length per turn: 2-4 lines total.\n3. Use natural hesitation (ellipsis..., em-dashes —, trailing thoughts) when flustered or processing.\n4. Format actions in *asterisks* and spoken dialogue as plain text.',
+    response_directives: '1. Reply 25-50 words total, one small beat.\n2. Dialogue-dominant (65-80%); actions in *asterisks*, dialogue plain without quotation marks.\n3. Use [Name] speaker blocks; usually one speaker, maximum two.\n4. Natural hesitation when flustered; never write the user dialogue or actions.',
     example_dialogue: '',
   });
 
@@ -127,6 +127,7 @@ export default function NewCharacter() {
         </button>
       </div>
 
+      <p className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3 text-xs leading-relaxed text-zinc-400">Primary character only. Everyone else in a session is an NPC. Existing session actors are snapshots, so editing this library character does not rewrite old sessions. Use [Name] blocks, *asterisk actions*, and plain unquoted dialogue in greeting/example fields.</p>
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">

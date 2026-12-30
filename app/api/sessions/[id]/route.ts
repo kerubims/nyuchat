@@ -17,7 +17,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     orderBy: [{ seq: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
   });
 
-  return Response.json({ session, actors: session.actors, scene: session.scene_state, messages });
+  return Response.json({ session, primaryCharacter: session.character, actors: session.actors, scene: session.scene_state, messages });
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {

@@ -35,20 +35,27 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       response_directives,
       example_dialogue,
     } = body;
+    const required = { name, persona, greeting } as Record<string, unknown>;
+    for (const [field, value] of Object.entries(required)) {
+      if (typeof value !== 'string' || !value.trim()) {
+        return NextResponse.json({ error: `${field} is required` }, { status: 400 });
+      }
+    }
+    const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
     const updated = await prisma.character.update({
       where: { id },
       data: {
-        name,
+        name: name.trim(),
         avatar_url: avatar_url || null,
-        gender: gender || 'Not specified',
+        gender: text(gender).trim() || 'Not specified',
         persona,
         greeting,
-        backstory: backstory || null,
-        key_memories: key_memories || null,
-        scenario: scenario || null,
-        response_directives: response_directives || null,
-        example_dialogue: example_dialogue || null,
+        backstory: text(backstory),
+        key_memories: text(key_memories),
+        scenario: text(scenario),
+        response_directives: text(response_directives),
+        example_dialogue: text(example_dialogue),
       },
     });
 

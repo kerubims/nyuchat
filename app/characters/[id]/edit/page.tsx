@@ -144,6 +144,7 @@ export default function EditCharacter() {
         </button>
       </div>
 
+      <p className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3 text-xs leading-relaxed text-zinc-400">Primary character only. Everyone else in a session is an NPC. Existing session actors are snapshots, so editing this library character does not rewrite old sessions. Use [Name] blocks, *asterisk actions*, and plain unquoted dialogue in greeting/example fields.</p>
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">

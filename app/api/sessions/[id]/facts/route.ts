@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { getChatProvider, getMultiActorMode, getUtilityProvider } from '@/lib/provider';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -19,13 +20,27 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       take: 20,
     });
 
+    const generation = await prisma.generationRun.findFirst({
+      where: { session_id: id },
+      orderBy: { created_at: 'desc' },
+    });
+    const chatProvider = getChatProvider();
+    const utilityProvider = getUtilityProvider();
     return NextResponse.json({
       global_summary: session.global_summary,
       summary_json: session.summary_json,
+      summary_upto_seq: session.summary_upto_seq,
       current_state: session.current_state,
       scene_state: session.scene_state,
+      scene_version: session.scene_version,
       actors: session.actors,
       facts,
+      generation,
+      provider: {
+        mode: getMultiActorMode(),
+        chat: { host: chatProvider.host, model: chatProvider.modelId },
+        utility: { host: utilityProvider.host, model: utilityProvider.modelId },
+      },
     });
   } catch (error) {
     console.error('Error fetching session facts:', error);

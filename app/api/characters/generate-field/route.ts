@@ -23,7 +23,7 @@ export async function POST(req: Request) {
         instruction = 'Write an extensive psychological and physical persona profile (2-3 paragraphs). Include their core personality traits, speech quirks, physical appearance, emotional triggers, and subtle habits.';
         break;
       case 'greeting':
-        instruction = 'Write an immersive opening greeting message for the character starting a chat with {{user}}. Format: Start with an action tag in *asterisks*, followed by spoken dialogue in "quotes". E.g., *She tilts her head, watching you closely.* "Hello..."';
+        instruction = 'Write an immersive opening greeting for {{char}} starting a chat with {{user}}. Format exactly: [{{char}}] on its own line, one short action in *asterisks*, then plain spoken dialogue without quotation marks. Total 25-50 words.';
         break;
       case 'key_memories':
         instruction = 'Write a clean bulleted list (- Fact/Memory...) of 4-5 core anchor facts and relationship dynamics the character ALWAYS remembers.\nMUST COVER SPECIFICALLY:\n1. Character\'s age, role, and current secret or goal.\n2. Exact relationship dynamic with {{user}} (e.g. childhood friend, mentor, servant, superior).\n3. How {{char}} secretly feels about {{user}} under their surface demeanor.\n4. A defining past event or secret that influences how {{char}} acts toward {{user}}.\n5. What triggers {{char}} to open up, blush, or show vulnerability.';
@@ -32,10 +32,10 @@ export async function POST(req: Request) {
         instruction = 'Write a vivid paragraph describing the current setting, atmosphere, location, time of day, and initial situation where the roleplay with {{user}} begins.';
         break;
       case 'response_directives':
-        instruction = 'Return EXACTLY this 4-point response directives string:\n1. Keep responses dialogue-dominant (80% dialogue, 20% action tags).\n2. Maintain concise length per turn: 2-4 lines total.\n3. Use natural hesitation (ellipsis..., em-dashes —, trailing thoughts) when flustered or processing.\n4. Format actions in *asterisks* and spoken dialogue as plain text.';
+        instruction = 'Return EXACTLY this 4-point response directives string:\n1. Reply 25-50 words total, one small beat.\n2. Dialogue-dominant (65-80%); actions in *asterisks*, dialogue plain without quotation marks.\n3. Use [Name] speaker blocks; usually one speaker, maximum two.\n4. Natural hesitation when flustered; never write the user dialogue or actions.';
         break;
       case 'example_dialogue':
-        instruction = 'Write 2-3 short sample dialogue exchanges between User: {{user}} and {{char}} matching dialogue-dominant short roleplay format (70% dialogue in quotes, 30% action in asterisks).';
+        instruction = 'Write 2 short sample exchanges. User lines start {{user}}:. Character replies start [{{char}}] on its own line, then *asterisk action* and plain unquoted dialogue, 25-50 words total.';
         break;
       default:
         instruction = `Write detailed, high-quality content for the character field: "${field}".`;

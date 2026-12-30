@@ -12,6 +12,7 @@ interface Session {
   total_cost_usd?: number;
   parent_session_id?: string | null;
   branch_label?: string | null;
+  castSummary?: { presentNames: string[]; npcCount: number; totalActors: number };
 }
 
 interface UsageStats {
@@ -134,7 +135,14 @@ export function SessionSidebar({
                           aria-label="branched session"
                         />
                       )}
-                      <span className="truncate">{session.title}</span>
+                      <span className="min-w-0">
+                        <span className="block truncate">{session.title}</span>
+                        {session.castSummary?.npcCount ? (
+                          <span className="block truncate text-[9px] font-normal text-zinc-500">
+                            {session.castSummary.npcCount} NPC · {session.castSummary.presentNames.join(', ')}
+                          </span>
+                        ) : null}
+                      </span>
                       {session.branch_label && (
                         <span className="ml-auto pl-1 text-[9px] font-mono text-emerald-600/90 shrink-0">
                           {session.branch_label}

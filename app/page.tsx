@@ -18,6 +18,7 @@ type Session = {
   id: string;
   title: string;
   character: { id: string; name: string; avatar_url: string | null };
+  castSummary?: { presentNames: string[]; npcCount: number; totalActors: number };
   updated_at: string;
 };
 
@@ -108,7 +109,11 @@ export default function Dashboard() {
                     <h3 className="text-sm font-semibold text-zinc-200 truncate group-hover:text-zinc-100">
                       {s.title}
                     </h3>
-                    <p className="text-xs text-zinc-500 truncate">{s.character?.name || 'Unknown'}</p>
+                    <p className="text-xs text-zinc-500 truncate">
+                      {s.character?.name || 'Unknown'}
+                      {s.castSummary?.npcCount ? ` · ${s.castSummary.npcCount} NPC` : ''}
+                      {s.castSummary?.presentNames?.length ? ` · ${s.castSummary.presentNames.join(', ')}` : ''}
+                    </p>
                   </div>
                 </div>
                 <ArrowRight size={16} className="text-zinc-600 group-hover:text-zinc-300 group-hover:translate-x-1 transition-all shrink-0" />

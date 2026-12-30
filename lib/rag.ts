@@ -2,6 +2,9 @@ import { prisma } from './db';
 import { retrieveFacts, callUtilityModel } from './memory';
 import { getChatProvider } from './provider';
 import { normalizeSceneState, parseLegacySceneState } from './sceneState';
+import { buildMultiActorPrompt, MULTI_PROMPT_VERSION } from './prompt';
+import { getMultiActorMode } from './provider';
+import { renderStructuredSummary } from './summary';
 
 // PRD §7: Working Memory (in-context) = system prompt + retrieved facts +
 // recent N turns + global summary. Episodic summary compressed every N msgs.
@@ -16,6 +19,8 @@ export interface AssembledContext {
   summary: string | null;
   /** True when the user cued a third character with no dialogue of their own. */
   director: boolean;
+  promptVersion: string;
+  actorIds: string[];
 }
 
 export interface SceneState {
@@ -223,14 +228,14 @@ export async function assemble(args: {
   user: { name: string; persona: string };
   /** Newest user message, already translated to English. */
   userInput: string;
+  addressedActorIds?: string[];
+  directorCue?: { actorId: string; kind: string };
 }): Promise<AssembledContext> {
   const session = await prisma.chatSession.findUniqueOrThrow({
     where: { id: args.sessionId },
     include: {
       actors: {
-        where: { status: { in: ['present', 'nearby', 'phone'] } },
         orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }],
-        select: { display_name: true, status: true },
       },
     },
   });
@@ -332,9 +337,24 @@ export async function assemble(args: {
     .filter((actor) => actor.status === 'present')
     .map((actor) => actor.display_name);
   const state = parseState(session.current_state, session.scene_state, presentActorNames);
+  const structuredScene = normalizeSceneState(session.scene_state);
+  if (!structuredScene.presentActorIds.length) {
+    structuredScene.presentActorIds = session.actors
+      .filter((actor) => actor.status === 'present')
+      .map((actor) => actor.id);
+    structuredScene.nearbyActorIds = session.actors
+      .filter((actor) => actor.status === 'nearby')
+      .map((actor) => actor.id);
+    structuredScene.offscreenActorIds = session.actors
+      .filter((actor) => ['known', 'offscreen', 'dormant'].includes(actor.status))
+      .map((actor) => actor.id);
+    structuredScene.location = state.location;
+    structuredScene.time = state.time;
+  }
+  const renderedSummary = renderStructuredSummary(session.summary_json) || summary;
 
   const messages: AssembledContext['messages'] = [];
-  if (summary) messages.push({ role: 'system', content: `[EPISODIC MEMORY SUMMARY]\n${summary}` });
+  if (renderedSummary) messages.push({ role: 'system', content: `[EPISODIC MEMORY SUMMARY]\n${renderedSummary}` });
 
   for (const m of recent) {
     messages.push({
@@ -342,23 +362,42 @@ export async function assemble(args: {
       content: m.content,
     });
   }
-
-  // Ensure userInput is not duplicated if it's already the last element in recent
   const lastMsg = recent[recent.length - 1];
   if (!lastMsg || lastMsg.sender !== 'user' || lastMsg.content !== args.userInput) {
     messages.push({ role: 'user', content: args.userInput });
   }
-
-  // Director mode: user wrote a bare action label with no dialogue of their own
   const hasOwnWords = /"[^"]{2,}/.test(args.userInput);
   const director = !hasOwnWords && /^\s*\*[^*]+\*\s*$/.test(args.userInput.trim());
+  const multiMode = getMultiActorMode();
+  const userActor = session.actors.find((actor) => actor.kind === 'user');
+  const system =
+    multiMode === 'on'
+      ? buildMultiActorPrompt({
+          character: args.character,
+          user: {
+            ...args.user,
+            name: userActor?.display_name || args.user.name,
+            persona: userActor?.persona_snapshot || args.user.persona,
+            gender: userActor?.gender,
+            responseStyle: userActor?.directives,
+          },
+          actors: session.actors,
+          scene: structuredScene,
+          facts,
+          summary: renderedSummary,
+          userInput: args.userInput,
+          addressedActorIds: args.addressedActorIds,
+        })
+      : buildSystemPrompt({ ...args, facts, state, director });
 
   return {
-    system: buildSystemPrompt({ ...args, facts, state, director }),
+    system,
     messages,
     facts,
-    summary,
+    summary: renderedSummary,
     director,
+    promptVersion: multiMode === 'on' ? MULTI_PROMPT_VERSION : 'legacy-v1',
+    actorIds: session.actors.map((actor) => actor.id),
   };
 }
 

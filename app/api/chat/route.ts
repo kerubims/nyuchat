@@ -5,7 +5,11 @@ import type { ChatMessage, MessageBlock, Prisma } from '@prisma/client';
 import { ensureSessionActors } from '@/lib/actors';
 import { lockSession, nextMessageSeq, persistMessageBlocks } from '@/lib/chat/persistence';
 import { prisma } from '@/lib/db';
-import { extractAndStoreFacts } from '@/lib/memory';
+import { extractBlockFacts } from '@/lib/memory';
+import { applyDirectorCue, registerNpcsFromUserCue, registerUnknownSpeakers } from '@/lib/npc';
+import { parseSpeakerBlocks } from '@/lib/chat/speakerParser';
+import { toRosterActor } from '@/lib/actors';
+import { maybeUpdateStructuredSummary } from '@/lib/summary';
 import {
   buildProviderRequestBody,
   getChatProvider,
@@ -120,14 +124,40 @@ function cleanAssistantText(full: string): string {
   return cut;
 }
 
+
+async function rollbackDerivedFrom(tx: Prisma.TransactionClient, sessionId: string, messages: MessageWithBlocks[]) {
+  const ids = messages.map((message) => message.id);
+  const cutoffSeq = messages[0]?.seq ?? 0;
+  if (ids.length) {
+    await tx.userFact.deleteMany({ where: { session_id: sessionId, source_message_id: { in: ids } } });
+  }
+  if (cutoffSeq) {
+    await tx.sessionActorEvent.deleteMany({
+      where: { session_id: sessionId, effective_seq: { gte: cutoffSeq }, source: { not: 'manual' } },
+    });
+  }
+  const deletedSpeakers = new Set(
+    messages.flatMap((message) => message.blocks.map((block) => block.actor_id).filter(Boolean) as string[])
+  );
+  for (const actorId of deletedSpeakers) {
+    const actor = await tx.sessionActor.findUnique({ where: { id: actorId } });
+    if (actor?.kind === 'npc' && actor.presence_source !== 'manual' && !actor.pinned) {
+      await tx.sessionActor.update({ where: { id: actorId }, data: { status: 'nearby' } });
+    }
+  }
+}
+
 export async function POST(req: Request) {
   const {
     sessionId,
     message,
-    temperature = 0.8,
+    temperature,
     editMessageId,
     regenerateMessageId,
     clientMsgId,
+    addressedActorIds,
+    directorCue,
+    streamVersion,
   } = (await req.json()) as {
     sessionId?: string;
     message?: string;
@@ -135,6 +165,9 @@ export async function POST(req: Request) {
     editMessageId?: string;
     regenerateMessageId?: string;
     clientMsgId?: string;
+    addressedActorIds?: string[];
+    directorCue?: { actorId: string; kind: 'enter' | 'exit' | 'nearby' | 'phone' | 'offscreen' | 'dormant' };
+    streamVersion?: number;
   };
 
   if (!sessionId) {
@@ -155,7 +188,7 @@ export async function POST(req: Request) {
   const profileRow = await prisma.userProfile.findFirst({
     orderBy: { created_at: 'asc' },
   });
-  const actors = await prisma.$transaction((tx) =>
+  let actors = await prisma.$transaction((tx) =>
     ensureSessionActors(tx, {
       sessionId,
       character: session.character,
@@ -225,6 +258,7 @@ export async function POST(req: Request) {
 
       await prisma.$transaction(async (tx) => {
         await lockSession(tx, sessionId);
+        await rollbackDerivedFrom(tx, sessionId, deletedSnapshot!.messages);
         await tx.chatMessage.deleteMany({
           where: { id: { in: deletedSnapshot!.messages.map((item) => item.id) } },
         });
@@ -273,6 +307,7 @@ export async function POST(req: Request) {
 
       await prisma.$transaction(async (tx) => {
         await lockSession(tx, sessionId);
+        await rollbackDerivedFrom(tx, sessionId, deletedSnapshot!.messages);
         await tx.chatMessage.deleteMany({
           where: { id: { in: deletedSnapshot!.messages.map((item) => item.id) } },
         });
@@ -341,7 +376,7 @@ export async function POST(req: Request) {
                 cost_source: 'unknown',
               },
             },
-            { final: existingAssistant.content, blocks: existingAssistant.blocks },
+            { type: 'final', final: existingAssistant.content, content: existingAssistant.content, messageId: existingAssistant.id, blocks: existingAssistant.blocks },
           ]
             .map((event) => `data: ${JSON.stringify(event)}\n\n`)
             .join('') + 'data: [DONE]\n\n';
@@ -376,6 +411,30 @@ export async function POST(req: Request) {
     return Response.json({ error: 'Failed to prepare chat turn' }, { status: 500 });
   }
 
+  if (!regenerateMessageId) {
+    actors = await prisma.$transaction(async (tx) => {
+      let nextActors = await registerNpcsFromUserCue(tx, {
+        sessionId,
+        userInput,
+        seq: userMessageSeq,
+        messageId: newMsgId,
+      });
+      if (directorCue?.actorId && directorCue.kind) {
+        await applyDirectorCue(tx, {
+          sessionId,
+          actorId: directorCue.actorId,
+          kind: directorCue.kind,
+          seq: userMessageSeq,
+        });
+        nextActors = await tx.sessionActor.findMany({
+          where: { session_id: sessionId },
+          orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }],
+        });
+      }
+      return nextActors;
+    });
+  }
+
   const profile = {
     name: profileRow?.display_name ?? 'User',
     persona: profileRow?.persona ?? 'Unknown user.',
@@ -388,6 +447,8 @@ export async function POST(req: Request) {
       character: session.character,
       user: profile,
       userInput,
+      addressedActorIds,
+      directorCue,
     });
   } catch (error) {
     await restoreSnapshot(sessionId, deletedSnapshot).catch(console.error);
@@ -397,9 +458,17 @@ export async function POST(req: Request) {
 
   const multiActorMode = getMultiActorMode();
   const sampler = {
-    temperature,
-    maxTokens: 400,
-    ...(multiActorMode === 'on' ? { minP: 0.08, repetitionPenalty: 1.1 } : {}),
+    temperature: temperature ?? (multiActorMode === 'on' ? 0.9 : 0.8),
+    maxTokens: multiActorMode === 'on' ? 160 : 400,
+    ...(multiActorMode === 'on'
+      ? {
+          minP: 0.08,
+          repetitionPenalty: 1.1,
+          stop: actors
+            .filter((actor) => actor.kind === 'user')
+            .map((actor) => `[${actor.display_name}]`),
+        }
+      : {}),
     stream: true,
     includeUsage: true,
   };
@@ -414,7 +483,7 @@ export async function POST(req: Request) {
       provider_kind: provider.isCustomEndpoint ? 'openai-compatible' : 'novita',
       provider_host: provider.host,
       requested_model: provider.modelId,
-      prompt_version: multiActorMode === 'off' ? 'legacy-v1' : `multi-${multiActorMode}-p0`,
+      prompt_version: ctx.promptVersion,
       prompt_hash: promptHash,
       sampler: sampler as Prisma.InputJsonValue,
       cost_source: providerCostSource(provider),
@@ -490,6 +559,14 @@ export async function POST(req: Request) {
         reusedUserMessage,
         multiActorMode,
         model: provider.modelId,
+        promptVersion: ctx.promptVersion,
+        actors: actors.map((actor) => ({
+          id: actor.id,
+          displayName: actor.display_name,
+          kind: actor.kind,
+          status: actor.status,
+          roleLabel: actor.role_label,
+        })),
       });
 
       try {
@@ -519,6 +596,20 @@ export async function POST(req: Request) {
                 firstTokenAt ??= Date.now();
                 full += token;
                 send({ type: 'token', token });
+                if (streamVersion === 2 || multiActorMode === 'on') {
+                  const provisional = parseSpeakerBlocks(full, { actors: actors.map(toRosterActor), streaming: true });
+                  send({
+                    type: 'blocks',
+                    blocks: provisional.blocks.map((block) => ({
+                      actorId: block.actorId,
+                      displayName: block.displayName,
+                      rawLabel: block.rawLabel,
+                      kind: block.kind,
+                      content: block.content,
+                      ordinal: block.ordinal,
+                    })),
+                  });
+                }
               }
             } catch {
               // Skip unparseable provider SSE lines.
@@ -553,11 +644,24 @@ export async function POST(req: Request) {
               generation_run_id: generationRun.id,
             },
           });
-          const parsed = await persistMessageBlocks(tx, {
+          let parsed = await persistMessageBlocks(tx, {
             messageId: messageRow.id,
             content: cleaned,
             actors,
           });
+          if (parsed.unknownLabels.length) {
+            actors = await registerUnknownSpeakers(tx, {
+              sessionId,
+              labels: parsed.unknownLabels,
+              seq,
+              messageId: messageRow.id,
+            });
+            parsed = await persistMessageBlocks(tx, {
+              messageId: messageRow.id,
+              content: cleaned,
+              actors,
+            });
+          }
 
           const currentSession = await tx.chatSession.findUniqueOrThrow({
             where: { id: sessionId },
@@ -566,9 +670,12 @@ export async function POST(req: Request) {
           const scene = normalizeSceneState(currentSession.scene_state, seq);
           scene.lastSeq = seq;
           scene.lastSpeakerActorIds = parsed.speakerActorIds;
-          scene.presentActorIds = actors
-            .filter((actor) => actor.status === 'present')
-            .map((actor) => actor.id);
+          scene.presentActorIds = [
+            ...new Set([
+              ...actors.filter((actor) => actor.status === 'present').map((actor) => actor.id),
+              ...parsed.speakerActorIds,
+            ]),
+          ];
           scene.nearbyActorIds = actors
             .filter((actor) => actor.status === 'nearby')
             .map((actor) => actor.id);
@@ -635,22 +742,16 @@ export async function POST(req: Request) {
             cost_source: costSource,
           },
         });
-        send({ type: 'final', final: cleaned, blocks: saved.blocks });
+        send({ type: 'final', final: cleaned, content: cleaned, messageId: saved.message.id, blocks: saved.blocks });
 
-        if (!regenerateMessageId) {
-          const recentUserDesc = await prisma.chatMessage.findMany({
-            where: { chat_session_id: sessionId, sender: 'user' },
-            orderBy: [{ seq: 'desc' }, { created_at: 'desc' }, { id: 'desc' }],
-            take: 8,
-            select: { content: true },
-          });
-          extractAndStoreFacts(
-            profileRow?.id ?? 'me',
-            session.character_id,
-            recentUserDesc.reverse().map((item) => item.content),
-            sessionId
-          ).catch(console.error);
-        }
+        extractBlockFacts({
+          userId: profileRow?.id ?? 'me',
+          characterId: session.character_id,
+          sessionId,
+          userMessageId: newMsgId,
+          assistantMessageId: saved.message.id,
+        }).catch(console.error);
+        maybeUpdateStructuredSummary(sessionId).catch(console.error);
 
         updateSceneState(sessionId, session.current_state, userInput, cleaned).catch(console.error);
         if (!session.title || session.title === 'Chat Baru' || session.title === 'Perkenalan') {

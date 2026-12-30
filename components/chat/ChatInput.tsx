@@ -15,6 +15,7 @@ interface ChatInputProps {
   onCopyFacts?: () => void;
   editingMessageId?: string | null;
   onCancelEdit?: () => void;
+  actorNames?: string[];
 }
 
 export function ChatInput({
@@ -29,6 +30,7 @@ export function ChatInput({
   onCopyFacts,
   editingMessageId,
   onCancelEdit,
+  actorNames = [],
 }: ChatInputProps) {
   const [input, setInput] = useState('');
   const [isTranslatingInput, setIsTranslatingInput] = useState(false);
@@ -228,6 +230,21 @@ export function ChatInput({
         </div>
       )}
 
+      {actorNames.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto px-1">
+          {actorNames.map((name) => (
+            <button
+              key={name}
+              type="button"
+              onClick={() => setInput((value) => `${value}${value && !value.endsWith(' ') ? ' ' : ''}@${name} `)}
+              className="shrink-0 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-400 hover:text-zinc-100"
+            >
+              @{name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Main Input Form */}
       <form
         onSubmit={handleSubmit}
@@ -238,7 +255,7 @@ export function ChatInput({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Tulis pesan dalam Bahasa Indonesia atau English..."
+          placeholder="Tulis pesan… @Name untuk menyapa NPC, *aksi* untuk cue"
           disabled={disabled}
           rows={1}
           className="flex-1 bg-transparent text-xs text-zinc-100 outline-none resize-none px-3 py-2 placeholder:text-zinc-600 max-h-36 min-h-[38px]"
