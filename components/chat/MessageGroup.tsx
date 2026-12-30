@@ -12,12 +12,14 @@ export function MessageGroup({
   actors,
   previousSpeakerIds,
   onRegenerate,
+  canRegenerate = true,
   onBranch,
 }: {
   message: UiMessage;
   actors: UiActor[];
   previousSpeakerIds: string[];
   onRegenerate?: (id: string) => void;
+  canRegenerate?: boolean;
   onBranch?: (id: string) => void;
 }) {
   const [translated, setTranslated] = useState<Record<number, string>>({});
@@ -80,7 +82,7 @@ export function MessageGroup({
           <button onClick={translate} disabled={translating} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200" title="Translate blocks">
             <Translate size={15} />
           </button>
-          {onRegenerate && (
+          {onRegenerate && canRegenerate && (
             <button onClick={() => onRegenerate(message.id!)} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200" title="Regenerate">
               <ArrowsClockwise size={15} />
             </button>

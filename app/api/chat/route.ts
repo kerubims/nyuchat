@@ -109,8 +109,9 @@ async function restoreSnapshot(sessionId: string, snapshot: DeletedSnapshot | nu
   });
 }
 
-function cleanAssistantText(full: string): string {
+function cleanAssistantText(full: string, finishReason?: string | null): string {
   const text = full.trimEnd();
+  if (finishReason !== 'length') return text;
   if (/[.!?*'"]$/.test(text)) return text;
   const last = Math.max(text.lastIndexOf('.'), text.lastIndexOf('!'), text.lastIndexOf('?'));
   if (last <= 0) return text;
@@ -459,7 +460,7 @@ export async function POST(req: Request) {
   const multiActorMode = getMultiActorMode();
   const sampler = {
     temperature: temperature ?? (multiActorMode === 'on' ? 0.9 : 0.8),
-    maxTokens: multiActorMode === 'on' ? 160 : 400,
+    maxTokens: multiActorMode === 'on' ? 220 : 400,
     ...(multiActorMode === 'on'
       ? {
           minP: 0.08,
@@ -621,7 +622,7 @@ export async function POST(req: Request) {
           throw new Error('provider returned an empty completion');
         }
 
-        const cleaned = cleanAssistantText(full);
+        const cleaned = cleanAssistantText(full, finishReason);
         if (promptTokens === 0) {
           promptTokens = Math.ceil((ctx.system.length + JSON.stringify(ctx.messages).length) / 4);
           completionTokens = Math.ceil(cleaned.length / 4);

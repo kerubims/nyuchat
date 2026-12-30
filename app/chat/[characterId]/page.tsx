@@ -543,6 +543,7 @@ export default function DedicatedChatRoom() {
                       actors={actors}
                       previousSpeakerIds={(messages[i - 1]?.blocks ?? []).map((block) => block.actor_id ?? '')}
                       onRegenerate={handleRegenerate}
+                      canRegenerate={!messages.slice(i + 1).some((next) => next.sender === 'assistant')}
                       onBranch={handleBranch}
                     />
                   ) : (
