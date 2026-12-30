@@ -6,7 +6,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const { id } = await params;
     const session = await prisma.chatSession.findUnique({
       where: { id },
-      include: { character: true },
+      include: { character: true, actors: true },
     });
 
     if (!session) {
@@ -15,8 +15,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
     const messages = await prisma.chatMessage.findMany({
       where: { chat_session_id: id },
-      orderBy: { created_at: 'asc' },
+      include: { blocks: { orderBy: { ordinal: 'asc' } } },
+      orderBy: [{ seq: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
     });
+    const actorNames = new Map(session.actors.map((actor) => [actor.id, actor.display_name]));
 
     const chapters = [
       {
@@ -30,7 +32,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       chapters.push({
         id: 'c-1',
         title: 'Chapter 1: Developing Connection',
-        content: messages.slice(0, 5).map((m) => `${m.sender === 'user' ? 'User' : session.character.name}: ${m.content}`).join('\n\n'),
+        content: messages
+          .slice(0, 5)
+          .map((m) => {
+            if (m.sender === 'user') return `User: ${m.content}`;
+            if (!m.blocks.length) return `${session.character.name}: ${m.content}`;
+            return m.blocks
+              .map((block) => `${block.actor_id ? (actorNames.get(block.actor_id) ?? 'NPC') : (block.raw_label ?? 'Narration')}: ${block.content}`)
+              .join('\n\n');
+          })
+          .join('\n\n'),
       });
     }
 

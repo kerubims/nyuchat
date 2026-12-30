@@ -375,21 +375,25 @@ export default function DedicatedChatRoom() {
               final?: string;
               messageId?: string;
               error?: string;
-              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number };
+              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number | null };
             } = JSON.parse(payload);
             if (j.error) {
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc + `\n\n[error: ${j.error}]`, isStreaming: false } : x)));
-            } else if (j.final) {
+            }
+            if (!j.error && j.final) {
               acc = j.final;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: j.final! } : x)));
-            } else if (j.messageId) {
+            }
+            if (!j.error && j.messageId) {
               const targetId = j.messageId;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, id: targetId } : x)));
               currentId = targetId;
-            } else if (j.token) {
+            }
+            if (!j.error && j.token) {
               acc += j.token;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc } : x)));
-            } else if (j.usage) {
+            }
+            if (!j.error && j.usage) {
               setUsage((prev) => ({
                 promptTokens: prev.promptTokens + j.usage!.prompt_tokens,
                 completionTokens: prev.completionTokens + j.usage!.completion_tokens,
@@ -482,21 +486,25 @@ export default function DedicatedChatRoom() {
               final?: string;
               messageId?: string;
               error?: string;
-              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number };
+              usage?: { prompt_tokens: number; completion_tokens: number; cost_usd: number | null };
             } = JSON.parse(payload);
             if (j.error) {
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc + `\n\n[error: ${j.error}]`, isStreaming: false, isRegenerating: false } : x)));
-            } else if (j.final) {
+            }
+            if (!j.error && j.final) {
               acc = j.final;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: j.final! } : x)));
-            } else if (j.messageId) {
+            }
+            if (!j.error && j.messageId) {
               const targetId = j.messageId;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, id: targetId } : x)));
               currentId = targetId;
-            } else if (j.token) {
+            }
+            if (!j.error && j.token) {
               acc += j.token;
               setMessages((m) => m.map((x) => (x.id === currentId ? { ...x, content: acc } : x)));
-            } else if (j.usage) {
+            }
+            if (!j.error && j.usage) {
               setUsage((prev) => ({
                 promptTokens: prev.promptTokens + j.usage!.prompt_tokens,
                 completionTokens: prev.completionTokens + j.usage!.completion_tokens,

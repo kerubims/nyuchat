@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { CHAT_URL, getAiKey, MODEL_ID } from '@/lib/memory';
+import { buildProviderRequestBody, getUtilityProvider } from '@/lib/provider';
 
 export async function POST(req: Request) {
   try {
@@ -8,7 +8,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Field is required' }, { status: 400 });
     }
 
-    const aiKey = getAiKey();
+    const provider = getUtilityProvider();
+    const aiKey = provider.apiKey;
     if (!aiKey) {
       return NextResponse.json({ error: 'AI_API_KEY is not configured' }, { status: 500 });
     }
@@ -55,27 +56,27 @@ CRITICAL RULES:
 2. Do NOT wrap in JSON, quotes, or markdown code blocks (no \`\`\`text).
 3. Ensure high narrative quality, rich detail, and complete consistency with the character's existing context.`;
 
-    const res = await fetch(CHAT_URL, {
+    const res = await fetch(provider.chatUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${aiKey}`,
       },
-      body: JSON.stringify({
-        model: MODEL_ID,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Generate the ${field} content now.` },
-        ],
-        temperature: 0.85,
-        max_tokens: 900,
-        reasoning_effort: 'none',
-      }),
+      body: JSON.stringify(
+        buildProviderRequestBody(
+          provider,
+          [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: `Generate the ${field} content now.` },
+          ],
+          { temperature: 0.85, maxTokens: 900 }
+        )
+      ),
     });
 
     if (!res.ok) {
       const err = await res.text();
-      return NextResponse.json({ error: `Novita API error: ${err}` }, { status: 500 });
+      return NextResponse.json({ error: `Utility AI API error: ${err}` }, { status: 500 });
     }
 
     const data = await res.json();

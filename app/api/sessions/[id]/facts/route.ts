@@ -6,6 +6,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = await params;
     const session = await prisma.chatSession.findUnique({
       where: { id },
+      include: { actors: { orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }] } },
     });
 
     if (!session) {
@@ -20,7 +21,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
     return NextResponse.json({
       global_summary: session.global_summary,
+      summary_json: session.summary_json,
       current_state: session.current_state,
+      scene_state: session.scene_state,
+      actors: session.actors,
       facts,
     });
   } catch (error) {

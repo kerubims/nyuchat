@@ -14,7 +14,10 @@
     "to:fp16": "python3 scripts/to_fp16_stream.py",
     "e2e": "bash scripts/http_e2e.sh",
     "e2e:nsfw": "bash scripts/http_nsfw.sh",
-    "fetch:reranker": "bash scripts/fetch_reranker.sh onnx/reranker"
+    "fetch:reranker": "bash scripts/fetch_reranker.sh onnx/reranker",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "db:backfill:multi-actor": "tsx scripts/backfill_multi_actor.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

@@ -1,6 +1,7 @@
 import { prisma } from './db';
 import { embed, embedBatch, toPgVector } from './embed';
 import { rerank } from './reranker';
+import { buildProviderRequestBody, getChatProvider, getUtilityProvider } from './provider';
 
 // PRD §7: 3-tier memory. This module owns Semantic Memory (vector facts) and
 // the summary half of Episodic Memory; Working Memory is assembled in rag.ts.
@@ -68,7 +69,15 @@ export async function retrieveFacts(
   sessionId?: string,
   topK = 4
 ): Promise<Fact[]> {
-  const qv = toPgVector(await embed(query, true));
+  let qv: string;
+  try {
+    qv = toPgVector(await embed(query, true));
+  } catch (error) {
+    // Semantic memory is optional for chat availability. A missing local
+    // embedder should degrade recall, not make the dev server unusable.
+    console.warn('[memory] fact retrieval skipped:', error instanceof Error ? error.message : error);
+    return [];
+  }
 
   const rows = await prisma.$queryRawUnsafe<Fact[]>(
     `with dense as (
@@ -137,12 +146,14 @@ export async function benchmarkRag(
   };
 }
 
-// --- LLM helper (OpenAI-compatible; Novita default, override via AI_* env) ---
-const AI_BASE_URL = (process.env.AI_BASE_URL ?? 'https://api.novita.ai/v3/openai').replace(/\/+$/, '');
-export const CHAT_URL = `${AI_BASE_URL}/chat/completions`;
-export const MODEL_ID = process.env.AI_MODEL_ID ?? 'zai-org/glm-5.3-flash';
+// --- LLM helpers -----------------------------------------------------------
+// Chat uses AI_*; utility work uses UTILITY_AI_* and falls back to AI_*.
+// CHAT_URL/MODEL_ID/getAiKey remain as compatibility exports for older callers.
+const initialChatProvider = getChatProvider();
+export const CHAT_URL = initialChatProvider.chatUrl;
+export const MODEL_ID = initialChatProvider.modelId;
 export function getAiKey(): string | undefined {
-  return process.env.AI_API_KEY || process.env.NOVITA_API_KEY;
+  return getChatProvider().apiKey;
 }
 
 export interface SthenoOptions {
@@ -153,31 +164,31 @@ export interface SthenoOptions {
   stream?: boolean;
 }
 
-/** Single non-streaming Stheno completion. 1 retry on transient 5xx/parse errors. */
-export async function callStheno(
+/** Single non-streaming utility completion. 1 retry on transient 5xx/parse errors. */
+export async function callUtilityModel(
   userPrompt: string,
   temperature = 0.8,
   maxTokens = 350,
   system?: string
 ): Promise<string> {
-  const key = getAiKey();
+  const provider = getUtilityProvider();
+  const key = provider.apiKey;
   if (!key) throw new Error('AI_API_KEY not set');
-  const body = JSON.stringify({
-    model: MODEL_ID,
-    messages: [
-      ...(system ? [{ role: 'system', content: system }] : []),
-      { role: 'user', content: userPrompt },
-    ],
-    temperature,
-    max_tokens: maxTokens,
-    reasoning_effort: 'none',
-    stream: false,
-  });
+  const body = JSON.stringify(
+    buildProviderRequestBody(
+      provider,
+      [
+        ...(system ? [{ role: 'system' as const, content: system }] : []),
+        { role: 'user' as const, content: userPrompt },
+      ],
+      { temperature, maxTokens, stream: false }
+    )
+  );
 
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(CHAT_URL, {
+      const res = await fetch(provider.chatUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body,
@@ -187,7 +198,7 @@ export async function callStheno(
         // 400 often carries a non-JSON upstream body; 429/5xx are transient.
         const transient = res.status === 429 || res.status >= 500 || res.status === 400;
         if (!transient || attempt === 1) {
-          throw new Error(`Novita ${res.status}: ${t.slice(0, 200)}`);
+          throw new Error(`Utility AI ${res.status}: ${t.slice(0, 200)}`);
         }
         await new Promise((r) => setTimeout(r, 700));
         continue;
@@ -200,12 +211,12 @@ export async function callStheno(
       await new Promise((r) => setTimeout(r, 700));
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error('Novita call failed');
+  throw lastErr instanceof Error ? lastErr : new Error('Utility AI call failed');
 }
 
-export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
+export async function callUtilityJson<T>(userPrompt: string): Promise<T | null> {
   try {
-    const txt = await callStheno(userPrompt, 0.2, 400, 'You are a JSON-only extraction assistant. Output valid JSON, nothing else.');
+    const txt = await callUtilityModel(userPrompt, 0.2, 400, 'You are a JSON-only extraction assistant. Output valid JSON, nothing else.');
     const m = txt.match(/\{[\s\S]*\}/);
     return m ? (JSON.parse(m[0]) as T) : null;
   } catch (e) {
@@ -223,7 +234,7 @@ export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
  * as context and reacts to.
  */
 export async function directorLine(userInput: string, characterName: string): Promise<string> {
-  const line = await callStheno(
+  const line = await callUtilityModel(
     userInput,
     0.9,
     80,
@@ -232,3 +243,7 @@ export async function directorLine(userInput: string, characterName: string): Pr
   const m = line.match(/"[^"]{2,}"/);
   return m ? m[0] : line.trim().slice(0, 120);
 }
+
+// Compatibility aliases for existing callers/scripts.
+export const callStheno = callUtilityModel;
+export const callSthenoJson = callUtilityJson;

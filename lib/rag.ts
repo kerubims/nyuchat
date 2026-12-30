@@ -1,5 +1,7 @@
 import { prisma } from './db';
-import { retrieveFacts, callStheno, MODEL_ID } from './memory';
+import { retrieveFacts, callUtilityModel } from './memory';
+import { getChatProvider } from './provider';
+import { normalizeSceneState, parseLegacySceneState } from './sceneState';
 
 // PRD §7: Working Memory (in-context) = system prompt + retrieved facts +
 // recent N turns + global summary. Episodic summary compressed every N msgs.
@@ -22,13 +24,25 @@ export interface SceneState {
   actors: string;
 }
 
-function parseState(raw: string | null): SceneState {
-  if (!raw) return { location: 'unspecified', time: 'unspecified', actors: 'unspecified' };
-  const get = (k: string) => {
-    const m = raw.match(new RegExp(`${k}:\\s*(.+)`, 'i'));
-    return m ? m[1].trim() : 'unspecified';
+function parseState(
+  raw: string | null,
+  structured: unknown,
+  presentActorNames: string[] = []
+): SceneState {
+  if (structured) {
+    const scene = normalizeSceneState(structured);
+    return {
+      location: scene.location,
+      time: scene.time,
+      actors: presentActorNames.join(', ') || 'unspecified',
+    };
+  }
+  const scene = parseLegacySceneState(raw);
+  return {
+    location: scene.location,
+    time: scene.time,
+    actors: presentActorNames.join(', ') || 'unspecified',
   };
-  return { location: get('location'), time: get('time'), actors: get('actors') };
 }
 
 /** Build the character roleplay system prompt (tuned for natural interleaved pacing, momentum, and memory). */
@@ -184,7 +198,7 @@ Follow this priority when deciding what to keep, in order:
 
 Only compress dialogue that repeats a point already covered.`;
 
-  const txt = await callStheno(
+  const txt = await callUtilityModel(
     `${sys}\n\n${prevSummary ? `EXISTING SUMMARY:\n${prevSummary}\n` : ''}NEW EXCHANGE:\n${transcript}\n\nUpdated summary:`,
     0.3,
     600
@@ -210,53 +224,114 @@ export async function assemble(args: {
   /** Newest user message, already translated to English. */
   userInput: string;
 }): Promise<AssembledContext> {
-  const session = await prisma.chatSession.findUniqueOrThrow({ where: { id: args.sessionId } });
+  const session = await prisma.chatSession.findUniqueOrThrow({
+    where: { id: args.sessionId },
+    include: {
+      actors: {
+        where: { status: { in: ['present', 'nearby', 'phone'] } },
+        orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }],
+        select: { display_name: true, status: true },
+      },
+    },
+  });
   const facts = await retrieveFacts('me', args.character.id, args.userInput, args.sessionId);
 
-  const all = await prisma.chatMessage.findMany({
-    where: { chat_session_id: args.sessionId },
-    orderBy: { created_at: 'asc' },
+  const legacySeqCount = await prisma.chatMessage.count({
+    where: { chat_session_id: args.sessionId, seq: null },
   });
 
-  let summary = session.global_summary;
-  const beyond = Math.max(0, all.length - RECENT_TURNS * 2);
-  // Compress only the messages accumulated since the last summary checkpoint.
-  // Slicing from message zero fed the entire history into compressSummary every
-  // request, blowing past Stheno's 8192-token ceiling on long sessions and
-  // stalling the checkpoint forever.
-  let start = 0;
-  let orphanedCp = false;
-  if (session.summary_upto_msg_id) {
-    const cpIdx = all.findIndex((m) => m.id === session.summary_upto_msg_id);
-    if (cpIdx >= 0) {
-      start = cpIdx + 1;
+  let recent: { id: string; sender: string; content: string; seq: number | null }[];
+  let old: { id: string; sender: string; content: string; seq: number | null }[] = [];
+  let checkpointSeq = session.summary_upto_seq;
+  let orphanedCheckpoint = false;
+
+  if (legacySeqCount > 0) {
+    // Pre-backfill compatibility. New writes always assign seq; run
+    // db:backfill:multi-actor to leave this path permanently.
+    const all = await prisma.chatMessage.findMany({
+      where: { chat_session_id: args.sessionId },
+      orderBy: [{ seq: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
+      select: { id: true, sender: true, content: true, seq: true },
+    });
+    const beyond = Math.max(0, all.length - RECENT_TURNS * 2);
+    recent = beyond > 0 ? all.slice(beyond) : all;
+    let start = 0;
+    if (session.summary_upto_msg_id) {
+      const checkpointIndex = all.findIndex((message) => message.id === session.summary_upto_msg_id);
+      if (checkpointIndex >= 0) start = checkpointIndex + 1;
+      else {
+        orphanedCheckpoint = true;
+        start = beyond;
+      }
+    }
+    old = all.slice(start, beyond);
+  } else {
+    const recentDesc = await prisma.chatMessage.findMany({
+      where: { chat_session_id: args.sessionId },
+      orderBy: [{ seq: 'desc' }, { id: 'desc' }],
+      take: RECENT_TURNS * 2,
+      select: { id: true, sender: true, content: true, seq: true },
+    });
+    recent = recentDesc.reverse();
+    const recentBoundarySeq = recent[0]?.seq ?? Number.MAX_SAFE_INTEGER;
+
+    if (checkpointSeq === null && session.summary_upto_msg_id) {
+      const checkpoint = await prisma.chatMessage.findFirst({
+        where: { id: session.summary_upto_msg_id, chat_session_id: args.sessionId },
+        select: { seq: true },
+      });
+      checkpointSeq = checkpoint?.seq ?? null;
+      orphanedCheckpoint = Boolean(session.global_summary && checkpointSeq === null);
+    }
+
+    if (orphanedCheckpoint) {
+      const beforeRecent = await prisma.chatMessage.findFirst({
+        where: { chat_session_id: args.sessionId, seq: { lt: recentBoundarySeq } },
+        orderBy: [{ seq: 'desc' }, { id: 'desc' }],
+        select: { id: true, seq: true },
+      });
+      await prisma.chatSession.update({
+        where: { id: args.sessionId },
+        data: {
+          summary_upto_msg_id: beforeRecent?.id ?? null,
+          summary_upto_seq: beforeRecent?.seq ?? null,
+        },
+      });
     } else {
-      // Orphaned checkpoint: branch copied the parent's summary_upto_msg_id but
-      // forked the messages with fresh ids. The carried summary already covers
-      // the forked history, so re-compressing it all would just overflow. Rebase
-      // the checkpoint at the head of the recent window and let new messages
-      // accumulate normally from here.
-      orphanedCp = true;
-      start = beyond;
+      old = await prisma.chatMessage.findMany({
+        where: {
+          chat_session_id: args.sessionId,
+          seq: {
+            gt: checkpointSeq ?? 0,
+            lt: recentBoundarySeq,
+          },
+        },
+        orderBy: [{ seq: 'asc' }, { id: 'asc' }],
+        take: SUMMARY_EVERY * 4,
+        select: { id: true, sender: true, content: true, seq: true },
+      });
     }
   }
-  const old = all.slice(start, beyond);
-  if (orphanedCp) {
-    await prisma.chatSession.update({
-      where: { id: args.sessionId },
-      data: { summary_upto_msg_id: all[beyond - 1]?.id ?? null },
-    });
-  } else if (beyond > start && old.length >= SUMMARY_EVERY * 2) {
+
+  let summary = session.global_summary;
+  if (!orphanedCheckpoint && old.length >= SUMMARY_EVERY * 2) {
     summary = await compressSummary(args.sessionId, old, session.global_summary);
+    const checkpoint = old[old.length - 1];
     await prisma.chatSession.update({
       where: { id: args.sessionId },
-      data: { global_summary: summary, msg_since_summary: 0, summary_upto_msg_id: old[old.length - 1]?.id ?? null },
+      data: {
+        global_summary: summary,
+        msg_since_summary: 0,
+        summary_upto_msg_id: checkpoint?.id ?? null,
+        summary_upto_seq: checkpoint?.seq ?? checkpointSeq,
+      },
     });
-    // DO NOT delete chat messages from DB so chat history remains completely intact!
   }
 
-  const recent = beyond > 0 ? all.slice(beyond) : all;
-  const state = parseState(session.current_state);
+  const presentActorNames = session.actors
+    .filter((actor) => actor.status === 'present')
+    .map((actor) => actor.display_name);
+  const state = parseState(session.current_state, session.scene_state, presentActorNames);
 
   const messages: AssembledContext['messages'] = [];
   if (summary) messages.push({ role: 'system', content: `[EPISODIC MEMORY SUMMARY]\n${summary}` });
@@ -287,4 +362,4 @@ export async function assemble(args: {
   };
 }
 
-export { MODEL_ID };
+export const MODEL_ID = getChatProvider().modelId;

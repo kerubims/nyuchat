@@ -4,16 +4,20 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const session = await prisma.chatSession.findUnique({
     where: { id },
-    include: { character: true },
+    include: {
+      character: true,
+      actors: { orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }] },
+    },
   });
   if (!session) return Response.json({ error: 'not found' }, { status: 404 });
 
   const messages = await prisma.chatMessage.findMany({
     where: { chat_session_id: id },
-    orderBy: { created_at: 'asc' },
+    include: { blocks: { orderBy: { ordinal: 'asc' } } },
+    orderBy: [{ seq: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
   });
 
-  return Response.json({ session, messages });
+  return Response.json({ session, actors: session.actors, scene: session.scene_state, messages });
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
