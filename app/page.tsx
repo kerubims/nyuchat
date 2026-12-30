@@ -19,6 +19,10 @@ type Session = {
   title: string;
   character: { id: string; name: string; avatar_url: string | null };
   updated_at: string;
+  cast_summary?: {
+    actor_count: number;
+    present_actor_names: string[];
+  };
 };
 
 export default function Dashboard() {
@@ -108,7 +112,11 @@ export default function Dashboard() {
                     <h3 className="text-sm font-semibold text-zinc-200 truncate group-hover:text-zinc-100">
                       {s.title}
                     </h3>
-                    <p className="text-xs text-zinc-500 truncate">{s.character?.name || 'Unknown'}</p>
+                    <p className="text-xs text-zinc-500 truncate">
+                      {s.cast_summary && s.cast_summary.actor_count > 1
+                        ? `${s.cast_summary.present_actor_names.slice(0, 3).join(', ') || s.character?.name} · ${s.cast_summary.actor_count} cast`
+                        : s.character?.name || 'Unknown'}
+                    </p>
                   </div>
                 </div>
                 <ArrowRight size={16} className="text-zinc-600 group-hover:text-zinc-300 group-hover:translate-x-1 transition-all shrink-0" />

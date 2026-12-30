@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { getSessionRoster } from '@/lib/actors';
+import { buildChaptersFromMessages } from '@/lib/chat/historyHelpers';
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -13,26 +15,21 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       return NextResponse.json({ error: 'Session not found' }, { status: 404 });
     }
 
-    const messages = await prisma.chatMessage.findMany({
-      where: { chat_session_id: id },
-      orderBy: { created_at: 'asc' },
+    const [roster, messages] = await Promise.all([
+      getSessionRoster(id),
+      prisma.chatMessage.findMany({
+        where: { chat_session_id: id },
+        orderBy: [{ seq: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
+        include: { blocks: { orderBy: { ordinal: 'asc' } } },
+      }),
+    ]);
+
+    const chapters = buildChaptersFromMessages({
+      primaryName: session.character.name,
+      greeting: session.character.greeting,
+      roster,
+      messages,
     });
-
-    const chapters = [
-      {
-        id: 'c-0',
-        title: 'Prologue & Initial Encounter',
-        content: session.character.greeting || 'Story started.',
-      },
-    ];
-
-    if (messages.length > 5) {
-      chapters.push({
-        id: 'c-1',
-        title: 'Chapter 1: Developing Connection',
-        content: messages.slice(0, 5).map((m) => `${m.sender === 'user' ? 'User' : session.character.name}: ${m.content}`).join('\n\n'),
-      });
-    }
 
     return NextResponse.json({ chapters });
   } catch (error) {

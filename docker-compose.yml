@@ -17,7 +17,6 @@ services:
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgresql://postgres:shared_postgres_secret_2026@shared-postgres:5432/nyuchat?schema=public
-      - NOVITA_API_KEY=${NOVITA_API_KEY:-""}
     networks:
       - shared-db-net
 

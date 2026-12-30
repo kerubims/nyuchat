@@ -1,9 +1,10 @@
 import { prisma } from '../lib/db';
 import { assemble } from '../lib/rag';
-import { extractAndStoreFacts, retrieveFacts, callStheno, MODEL_ID } from '../lib/memory';
+import { extractAndStoreFacts, retrieveFacts } from '../lib/memory';
+import { callUtilityModel } from '../lib/provider';
 
-// End-to-end smoke test: session -> assemble -> Stheno -> persist.
-// Run after `npm run db:seed` with NOVITA_API_KEY set.
+// End-to-end smoke test: session -> assemble -> AI endpoint -> persist.
+// Run after `npm run db:seed` with AI_BASE_URL, AI_API_KEY, AI_MODEL_ID set.
 
 (async () => {
   const vey = await prisma.character.findFirst({ where: { name: 'Vey' } });
@@ -43,7 +44,7 @@ import { extractAndStoreFacts, retrieveFacts, callStheno, MODEL_ID } from '../li
   console.log('\n--- in-context msgs:', ctx.messages.length);
 
   const t0 = Date.now();
-  const reply = await callStheno(
+  const reply = await callUtilityModel(
     '*Vey leans closer, curious about the young man sleeping on the couch.*',
     0.8,
     320,

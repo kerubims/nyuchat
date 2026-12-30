@@ -1,6 +1,7 @@
 import { prisma } from './db';
 import { embed, embedBatch, toPgVector } from './embed';
 import { rerank } from './reranker';
+import { callUtilityJson, getChatProviderConfig } from './provider';
 
 // PRD §7: 3-tier memory. This module owns Semantic Memory (vector facts) and
 // the summary half of Episodic Memory; Working Memory is assembled in rag.ts.
@@ -15,10 +16,201 @@ export interface Fact {
   predicate: string;
   object: string;
   raw_fact: string;
+  subject_actor_id?: string | null;
+  object_actor_id?: string | null;
+  scope?: string;
+  witness_actor_ids?: unknown;
+  source_message_id?: string | null;
+  source_block_id?: string | null;
+  confidence?: number;
+  status?: string;
+  superseded_by_id?: string | null;
   score?: number;
 }
 
-/** Extract & persist (subject, predicate, object) facts from recent user messages. */
+import type { FactScope, RosterActor } from './chat/types';
+
+export interface FactCandidate {
+  subject: string;
+  subject_actor_id?: string | null;
+  predicate: string;
+  object: string;
+  object_actor_id?: string | null;
+  scope?: FactScope;
+  witness_actor_ids?: string[];
+  confidence?: number;
+}
+
+const VALID_SCOPES = new Set<FactScope>(['user', 'session', 'actor_private', 'shared_scene']);
+
+/** Validate & normalize a model-extracted fact against the session roster. */
+export function sanitizeExtractedFact(
+  raw: Partial<FactCandidate>,
+  roster: RosterActor[],
+  presentActorIds: string[]
+): FactCandidate | null {
+  const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : '';
+  const predicate = typeof raw.predicate === 'string' ? raw.predicate.trim().slice(0, 80) : '';
+  const object = typeof raw.object === 'string' ? raw.object.trim().slice(0, 220) : '';
+  if (!subject || !predicate || !object) return null;
+
+  const validIds = new Set(roster.map((a) => a.id));
+  const actorByName = new Map(roster.map((a) => [a.display_name.toLowerCase(), a]));
+
+  let subjectActorId =
+    raw.subject_actor_id && validIds.has(raw.subject_actor_id) ? raw.subject_actor_id : null;
+  if (!subjectActorId) {
+    subjectActorId = actorByName.get(subject.toLowerCase())?.id ?? null;
+  }
+
+  let objectActorId =
+    raw.object_actor_id && validIds.has(raw.object_actor_id) ? raw.object_actor_id : null;
+  if (!objectActorId) {
+    objectActorId = actorByName.get(object.toLowerCase())?.id ?? null;
+  }
+
+  const subjActor = subjectActorId ? roster.find((a) => a.id === subjectActorId) : undefined;
+  const scope: FactScope =
+    raw.scope && VALID_SCOPES.has(raw.scope)
+      ? raw.scope
+      : subjActor?.kind === 'user'
+        ? 'user'
+        : 'shared_scene';
+
+  const rawWitnesses = Array.isArray(raw.witness_actor_ids)
+    ? raw.witness_actor_ids.filter((id): id is string => typeof id === 'string' && validIds.has(id))
+    : [];
+  const witnessActorIds =
+    rawWitnesses.length > 0
+      ? Array.from(new Set(rawWitnesses))
+      : Array.from(new Set(presentActorIds.filter((id) => validIds.has(id))));
+
+  const confidence =
+    typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
+      ? Math.max(0.1, Math.min(1, raw.confidence))
+      : 0.85;
+
+  return {
+    subject,
+    subject_actor_id: subjectActorId,
+    predicate,
+    object,
+    object_actor_id: objectActorId,
+    scope,
+    witness_actor_ids: witnessActorIds,
+    confidence,
+  };
+}
+
+/**
+ * Block-aware fact extraction after the assistant reply is saved (plan §7.1).
+ * Tracks subject/object actor IDs, scope, witnesses, source message ID, and supersedes
+ * contradicted active facts instead of stacking conflicting entries.
+ */
+export async function extractAndStoreActorFacts(args: {
+  userId: string;
+  characterId: string;
+  sessionId: string;
+  userMessageId: string | null;
+  assistantMessageId: string;
+  userInput: string;
+  assistantBlocks: Array<{ actor_id: string | null; display_name?: string; content: string; kind: string }>;
+  roster: RosterActor[];
+  presentActorIds: string[];
+}): Promise<number> {
+  const userActor = args.roster.find((a) => a.kind === 'user');
+  const userName = userActor?.display_name ?? 'User';
+  const rosterLines = args.roster
+    .map((a) => `- ${a.id}: ${a.display_name} (${a.kind}, status=${a.status})`)
+    .join('\n');
+  const blocksText = args.assistantBlocks
+    .map((b) =>
+      b.kind === 'narration'
+        ? `Narration: ${b.content}`
+        : `${b.display_name ?? 'Character'} (${b.actor_id ?? 'unknown'}): ${b.content}`
+    )
+    .join('\n');
+
+  const prompt = `Extract up to 4 DURABLE roleplay facts from the latest turn as JSON:
+{"facts":[{"subject":"name","subject_actor_id":"id-or-null","predicate":"short relation/verb","object":"value","object_actor_id":null,"scope":"user|session|actor_private|shared_scene","witness_actor_ids":["present-actor-ids"],"confidence":0.9}]}
+
+Rules:
+- Only durable facts: identity, relationship, preference, promise, secret, possession, boundary, recurring condition.
+- Skip temporary moods, greetings, and one-off movements.
+- Use "actor_private" for secrets or hidden actions that offscreen actors did NOT witness.
+- Use ONLY actor IDs from ROSTER. Reply JSON only.
+
+ROSTER:
+${rosterLines}
+
+PRESENT WITNESS IDS: ${JSON.stringify(args.presentActorIds)}
+
+LATEST TURN:
+${userName} (${userActor?.id ?? 'unknown'}): ${args.userInput.slice(0, 500)}
+${blocksText.slice(0, 900)}`;
+
+  const parsed = await callUtilityJson<{ facts?: Partial<FactCandidate>[] }>(prompt, { maxTokens: 550 });
+  if (!parsed?.facts?.length) return 0;
+
+  const cleaned = parsed.facts
+    .map((f) => sanitizeExtractedFact(f, args.roster, args.presentActorIds))
+    .filter((f): f is FactCandidate => Boolean(f))
+    .slice(0, 4);
+  if (cleaned.length === 0) return 0;
+
+  const vecs = await embedBatch(cleaned.map((r) => `${r.subject} ${r.predicate} ${r.object}`));
+  let stored = 0;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const f = cleaned[i];
+    const raw = `${f.subject} ${f.predicate} ${f.object}`;
+
+    // Exact/near duplicate check against active facts in this session
+    const existingSame = await prisma.userFact.findFirst({
+      where: {
+        session_id: args.sessionId,
+        status: 'active',
+        subject: { equals: f.subject, mode: 'insensitive' },
+        predicate: { equals: f.predicate, mode: 'insensitive' },
+      },
+    });
+
+    if (existingSame && existingSame.object.trim().toLowerCase() === f.object.trim().toLowerCase()) {
+      continue;
+    }
+
+    const newId = crypto.randomUUID();
+    const isFromUser =
+      f.subject_actor_id && userActor && f.subject_actor_id === userActor.id && args.userMessageId;
+    const sourceMsgId = isFromUser ? args.userMessageId : args.assistantMessageId;
+
+    await prisma.$executeRaw`
+      insert into user_facts (
+        id, user_id, character_id, session_id, subject, predicate, object, raw_fact,
+        subject_actor_id, object_actor_id, scope, witness_actor_ids,
+        source_message_id, confidence, status, embedding
+      ) values (
+        ${newId}, ${args.userId}, ${args.characterId}, ${args.sessionId},
+        ${f.subject}, ${f.predicate}, ${f.object}, ${raw},
+        ${f.subject_actor_id ?? null}, ${f.object_actor_id ?? null},
+        ${f.scope ?? 'shared_scene'}, ${JSON.stringify(f.witness_actor_ids ?? [])}::jsonb,
+        ${sourceMsgId ?? null}, ${f.confidence ?? 0.85}, 'active',
+        ${toPgVector(vecs[i])}::vector
+      )`;
+
+    // Supersede contradicted active fact with the same subject + predicate
+    if (existingSame) {
+      await prisma.userFact.update({
+        where: { id: existingSame.id },
+        data: { status: 'superseded', superseded_by_id: newId },
+      });
+    }
+    stored++;
+  }
+  return stored;
+}
+
+/** Extract & persist (subject, predicate, object) facts from recent user messages (legacy mode). */
 export async function extractAndStoreFacts(
   userId: string,
   characterId: string,
@@ -35,7 +227,7 @@ Only facts that will matter in later conversation. Skip moods, greetings, one-of
 Messages:
 ${text}`;
 
-  const facts = await callSthenoJson<{ facts: { s: string; p: string; o: string }[] }>(prompt);
+  const facts = await callUtilityJson<{ facts: { s: string; p: string; o: string }[] }>(prompt);
   if (!facts?.facts?.length) return 0;
 
   const rows = facts.facts.filter((f) => f.s && f.p && f.o).slice(0, 5);
@@ -60,13 +252,19 @@ ${text}`;
   return n;
 }
 
+export interface RetrieveFactsOptions {
+  presentActorIds?: string[];
+  openThreads?: string[];
+}
+
 /** 2-stage hybrid retrieval: pgvector HNSW + pg_trgm GIN fused by RRF, then cross-encoder rerank. */
 export async function retrieveFacts(
   userId: string,
   characterId: string,
   query: string,
   sessionId?: string,
-  topK = 4
+  topK = 4,
+  options?: RetrieveFactsOptions
 ): Promise<Fact[]> {
   const qv = toPgVector(await embed(query, true));
 
@@ -74,19 +272,21 @@ export async function retrieveFacts(
     `with dense as (
       select id, raw_fact, 1.0 / (row_number() over (order by embedding <=> $1::vector)) as rrf
       from user_facts
-      where user_id = $2 and character_id = $3 and session_id = $6
+      where user_id = $2 and character_id = $3 and session_id = $6 and status = 'active'
       order by embedding <=> $1::vector
       limit $4
     ),
     lex as (
       select id, raw_fact, 1.0 / (row_number() over (order by similarity(raw_fact, $5) desc)) as rrf
       from user_facts
-      where user_id = $2 and character_id = $3 and session_id = $6
+      where user_id = $2 and character_id = $3 and session_id = $6 and status = 'active'
         and raw_fact % $5
       order by similarity(raw_fact, $5) desc
       limit $4
     )
     select f.id, f.subject, f.predicate, f.object, f.raw_fact,
+           f.subject_actor_id, f.object_actor_id, f.scope, f.witness_actor_ids,
+           f.source_message_id, f.confidence, f.status,
            coalesce(d.rrf, 0) + coalesce(l.rrf, 0) as score
     from user_facts as f
     left join dense as d on d.id = f.id
@@ -103,16 +303,66 @@ export async function retrieveFacts(
   );
 
   if (rows.length === 0) return [];
-  // ponytail: reranker on CPU costs ~2-6s per pair, so cap candidates and keep
-  // them short. Upgrade path: GPU provider or ONNX fp16 + dynamic shapes.
-  const cands = rows.slice(0, 8).map((r) => r.raw_fact.slice(0, 160));
+  const presentSet = new Set(options?.presentActorIds ?? []);
+  // Enforce witness privacy: private facts are visible only when a witness or subject is present.
+  const visibleRows =
+    presentSet.size > 0
+      ? rows.filter((r) => {
+          if (r.scope !== 'actor_private') return true;
+          const witnesses = Array.isArray(r.witness_actor_ids) ? (r.witness_actor_ids as string[]) : [];
+          return (
+            (r.subject_actor_id && presentSet.has(r.subject_actor_id)) ||
+            witnesses.some((w) => presentSet.has(w))
+          );
+        })
+      : rows;
+  if (visibleRows.length === 0) return [];
+
+  const cands = visibleRows.slice(0, 8).map((r) => r.raw_fact.slice(0, 160));
   const hits = await rerank(query, cands);
-  const out: Fact[] = [];
-  for (const h of hits.slice(0, topK)) {
+  const scored: Fact[] = [];
+  for (const h of hits) {
     if (h.score < MIN_RR_SCORE) continue;
-    out.push({ ...rows[h.index], score: h.score });
+    scored.push({ ...visibleRows[h.index], score: h.score });
   }
-  return out;
+  if (!options) return scored.slice(0, topK);
+
+  // Quota selection (plan §7.1): up to 2 user facts, 2 present-actor/relationship facts,
+  // 1 open-thread fact, then fill by rerank score.
+  const openText = (options.openThreads ?? []).join(' ').toLowerCase();
+  const picked: Fact[] = [];
+  const used = new Set<string>();
+  const pick = (pred: (f: Fact) => boolean, limit: number) => {
+    let count = 0;
+    for (const f of scored) {
+      if (picked.length >= topK || count >= limit) break;
+      if (used.has(f.id)) continue;
+      if (pred(f)) {
+        picked.push(f);
+        used.add(f.id);
+        count++;
+      }
+    }
+  };
+  pick((f) => f.scope === 'user', 2);
+  pick(
+    (f) =>
+      Boolean(
+        (f.subject_actor_id && presentSet.has(f.subject_actor_id)) ||
+          (f.object_actor_id && presentSet.has(f.object_actor_id))
+      ),
+    2
+  );
+  if (openText) {
+    pick(
+      (f) =>
+        openText.includes(f.subject.toLowerCase()) ||
+        (f.object.length >= 3 && openText.includes(f.object.toLowerCase().split(' ')[0])),
+      1
+    );
+  }
+  pick(() => true, topK);
+  return picked;
 }
 
 /** PRD §6.5 benchmark: report precision-relevant stats for a probe query. */
@@ -137,98 +387,5 @@ export async function benchmarkRag(
   };
 }
 
-// --- LLM helper (OpenAI-compatible; Novita default, override via AI_* env) ---
-const AI_BASE_URL = (process.env.AI_BASE_URL ?? 'https://api.novita.ai/v3/openai').replace(/\/+$/, '');
-export const CHAT_URL = `${AI_BASE_URL}/chat/completions`;
-export const MODEL_ID = process.env.AI_MODEL_ID ?? 'zai-org/glm-5.3-flash';
-export function getAiKey(): string | undefined {
-  return process.env.AI_API_KEY || process.env.NOVITA_API_KEY;
-}
-
-export interface SthenoOptions {
-  temperature?: number;
-  maxTokens?: number;
-  topP?: number;
-  /** emit tokens as they arrive (client-side SSE bridge uses this) */
-  stream?: boolean;
-}
-
-/** Single non-streaming Stheno completion. 1 retry on transient 5xx/parse errors. */
-export async function callStheno(
-  userPrompt: string,
-  temperature = 0.8,
-  maxTokens = 350,
-  system?: string
-): Promise<string> {
-  const key = getAiKey();
-  if (!key) throw new Error('AI_API_KEY not set');
-  const body = JSON.stringify({
-    model: MODEL_ID,
-    messages: [
-      ...(system ? [{ role: 'system', content: system }] : []),
-      { role: 'user', content: userPrompt },
-    ],
-    temperature,
-    max_tokens: maxTokens,
-    reasoning_effort: 'none',
-    stream: false,
-  });
-
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await fetch(CHAT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body,
-      });
-      if (!res.ok) {
-        const t = await res.text().catch(() => '');
-        // 400 often carries a non-JSON upstream body; 429/5xx are transient.
-        const transient = res.status === 429 || res.status >= 500 || res.status === 400;
-        if (!transient || attempt === 1) {
-          throw new Error(`Novita ${res.status}: ${t.slice(0, 200)}`);
-        }
-        await new Promise((r) => setTimeout(r, 700));
-        continue;
-      }
-      const j = (await res.json()) as { choices: { message: { content?: string } }[] };
-      return j.choices?.[0]?.message?.content ?? '';
-    } catch (e) {
-      lastErr = e;
-      if (attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 700));
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error('Novita call failed');
-}
-
-export async function callSthenoJson<T>(userPrompt: string): Promise<T | null> {
-  try {
-    const txt = await callStheno(userPrompt, 0.2, 400, 'You are a JSON-only extraction assistant. Output valid JSON, nothing else.');
-    const m = txt.match(/\{[\s\S]*\}/);
-    return m ? (JSON.parse(m[0]) as T) : null;
-  } catch (e) {
-    console.error('[memory] extraction call failed:', e instanceof Error ? e.message : e);
-    return null;
-  }
-}
-
-/**
- * Director mode helper. When the user sends a bare action label with no
- * dialogue of their own ("*her husband say to her*"), they want to watch that
- * role speak. Stheno 8B cannot follow a conditional prompt rule — it always
- * answers as Vey — so the cue is split into its own one-shot call: this
- * produces the third character's single line, which the main call then reads
- * as context and reacts to.
- */
-export async function directorLine(userInput: string, characterName: string): Promise<string> {
-  const line = await callStheno(
-    userInput,
-    0.9,
-    80,
-    `You are a side character the user just cued. Say ONE short line of dialogue, in double quotes, addressed to ${characterName}. No action tags, no narration, no other text.`
-  );
-  const m = line.match(/"[^"]{2,}"/);
-  return m ? m[0] : line.trim().slice(0, 120);
-}
+// Re-export chat model id helper without any Novita defaults or legacy directorLine.
+export const MODEL_ID = getChatProviderConfig().modelId;

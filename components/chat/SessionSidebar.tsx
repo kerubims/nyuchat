@@ -12,12 +12,17 @@ interface Session {
   total_cost_usd?: number;
   parent_session_id?: string | null;
   branch_label?: string | null;
+  cast_summary?: {
+    actor_count: number;
+    present_actor_names: string[];
+  };
 }
 
 interface UsageStats {
   promptTokens: number;
   completionTokens: number;
   totalCost: number;
+  costSource?: 'provider' | 'estimate' | 'unknown';
 }
 
 interface SessionSidebarProps {
@@ -135,6 +140,11 @@ export function SessionSidebar({
                         />
                       )}
                       <span className="truncate">{session.title}</span>
+                      {session.cast_summary && session.cast_summary.actor_count > 1 && (
+                        <span className="text-[9px] font-mono text-zinc-500 bg-zinc-950 border border-zinc-800 px-1 rounded shrink-0">
+                          {session.cast_summary.actor_count}
+                        </span>
+                      )}
                       {session.branch_label && (
                         <span className="ml-auto pl-1 text-[9px] font-mono text-emerald-600/90 shrink-0">
                           {session.branch_label}
@@ -203,7 +213,11 @@ export function SessionSidebar({
               <div className="flex justify-between">
                 <span>Session Cost:</span>
                 <span className="text-emerald-400 font-bold">
-                  {usageStats.totalCost < 0.0001 ? '< $0.0001' : `$${usageStats.totalCost.toFixed(4)}`}
+                  {usageStats.costSource !== 'provider' && usageStats.totalCost === 0
+                    ? 'unknown'
+                    : usageStats.totalCost < 0.0001
+                      ? '< $0.0001'
+                      : `$${usageStats.totalCost.toFixed(4)}`}
                 </span>
               </div>
             </div>

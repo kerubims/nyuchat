@@ -12,7 +12,7 @@ tsconfig.tsbuildinfo
 # models — 3.3GB ONNX, fetched via npm run fetch:models / build:reranker
 onnx/
 
-# env (contains NOVITA_API_KEY)
+# env (contains API keys)
 .env
 .env*.local
 

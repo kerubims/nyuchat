@@ -3,10 +3,13 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { PaperPlaneRight, Lightbulb, Translate, BookOpen, Coins, Copy, Check, Database, SpinnerGap } from '@phosphor-icons/react';
 
+import type { RosterActor } from '@/lib/chat/types';
+
 interface ChatInputProps {
-  onSend: (message: string) => void;
+  onSend: (message: string, addressedActorIds?: string[]) => void;
   disabled?: boolean;
   isStreaming?: boolean;
+  actors?: RosterActor[];
   onSuggest?: () => void;
   isLoadingSuggestions?: boolean;
   onOpenTokenModal?: () => void;
@@ -21,6 +24,7 @@ export function ChatInput({
   onSend,
   disabled,
   isStreaming,
+  actors = [],
   onSuggest,
   isLoadingSuggestions,
   onOpenTokenModal,
@@ -109,7 +113,15 @@ export function ChatInput({
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!input.trim() || disabled || isStreaming) return;
-    onSend(input.trim());
+    const text = input.trim();
+    const addressedIds = actors
+      .filter((a) => a.kind !== 'user')
+      .filter((a) => {
+        const esc = a.display_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`@${esc}\\b`, 'i').test(text);
+      })
+      .map((a) => a.id);
+    onSend(text, addressedIds.length > 0 ? addressedIds : undefined);
     setInput('');
   };
 
@@ -211,6 +223,29 @@ export function ChatInput({
           </button>
         )}
       </div>
+
+      {/* Quick @Name addressing chips when multiple characters exist */}
+      {actors.filter((a) => a.kind !== 'user' && (a.status === 'present' || a.status === 'phone')).length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1">
+          <span className="text-[10px] font-mono text-zinc-600 shrink-0">Address:</span>
+          {actors
+            .filter((a) => a.kind !== 'user' && (a.status === 'present' || a.status === 'phone'))
+            .map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => {
+                  const tag = `@${a.display_name} `;
+                  if (!input.includes(tag.trim())) setInput((prev) => (prev ? `${prev.trimEnd()} ${tag}` : tag));
+                  textareaRef.current?.focus();
+                }}
+                className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 shrink-0 transition-colors"
+              >
+                @{a.display_name}
+              </button>
+            ))}
+        </div>
+      )}
 
       {/* Editing Message Banner */}
       {editingMessageId && (

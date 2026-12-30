@@ -18,65 +18,204 @@ model UserProfile {
 }
 
 model Character {
-  id                  String        @id @default(uuid())
+  id                  String         @id @default(uuid())
   name                String
   avatar_url          String?
-  gender              String        @default("Not specified")
-  persona             String        @db.Text
-  greeting            String        @db.Text
-  backstory           String        @db.Text
-  key_memories        String        @db.Text
-  scenario            String        @db.Text
-  response_directives String        @db.Text
-  example_dialogue    String        @db.Text
-  created_at          DateTime      @default(now())
-  updated_at          DateTime      @updatedAt
+  gender              String         @default("Not specified")
+  persona             String         @db.Text
+  greeting            String         @db.Text
+  backstory           String         @db.Text
+  key_memories        String         @db.Text
+  scenario            String         @db.Text
+  response_directives String         @db.Text
+  example_dialogue    String         @db.Text
+  created_at          DateTime       @default(now())
+  updated_at          DateTime       @updatedAt
   sessions            ChatSession[]
+  session_actors      SessionActor[]
   @@map("character")
 }
 
 model ChatSession {
-  id                      String        @id @default(uuid())
+  id                      String              @id @default(uuid())
   character_id            String
   title                   String
-  global_summary          String?       @db.Text
-  current_state           String?       @db.Text
-  msg_since_summary       Int           @default(0)
-  total_prompt_tokens     Int           @default(0)
-  total_completion_tokens Int           @default(0)
-  total_cost_usd          Float         @default(0)
-  parent_session_id       String?       // null = root session
-  branch_label            String?       // "Branch 1" for forked sessions
-  summary_upto_msg_id     String?       // last msg id absorbed into global_summary
-  created_at              DateTime      @default(now())
-  updated_at              DateTime      @updatedAt
-  character               Character     @relation(fields: [character_id], references: [id], onDelete: Cascade)
+  global_summary          String?             @db.Text
+  summary_json            Json?
+  summary_version         Int                 @default(0)
+  summary_upto_seq        Int?
+  current_state           String?             @db.Text
+  scene_state             Json?
+  scene_version           Int                 @default(0)
+  scene_last_seq          Int                 @default(0)
+  multi_actor_enabled     Boolean             @default(false)
+  msg_since_summary       Int                 @default(0)
+  total_prompt_tokens     Int                 @default(0)
+  total_completion_tokens Int                 @default(0)
+  total_cost_usd          Float               @default(0)
+  parent_session_id       String?             // null = root session
+  branch_label            String?             // "Branch 1" for forked sessions
+  summary_upto_msg_id     String?             // last msg id absorbed into global_summary
+  created_at              DateTime            @default(now())
+  updated_at              DateTime            @updatedAt
+  character               Character           @relation(fields: [character_id], references: [id], onDelete: Cascade)
   messages                ChatMessage[]
+  actors                  SessionActor[]
+  actor_events            SessionActorEvent[]
+  generation_runs         GenerationRun[]
   @@index([parent_session_id])
   @@map("chatsession")
 }
 
 model ChatMessage {
-  id              String      @id @default(uuid())
-  chat_session_id String
-  sender          String
-  content         String      @db.Text
-  created_at      DateTime    @default(now())
-  session         ChatSession @relation(fields: [chat_session_id], references: [id], onDelete: Cascade)
+  id                String         @id @default(uuid())
+  chat_session_id   String
+  seq               Int?
+  sender            String
+  content           String         @db.Text
+  parser_version    Int?
+  generation_run_id String?
+  created_at        DateTime       @default(now())
+  session           ChatSession    @relation(fields: [chat_session_id], references: [id], onDelete: Cascade)
+  blocks            MessageBlock[]
+  @@unique([chat_session_id, seq])
+  @@index([chat_session_id, seq])
   @@map("chatmessage")
 }
 
+model SessionActor {
+  id               String              @id @default(uuid())
+  session_id       String
+  actor_key        String              // stable within session: user, primary, npc-security-1
+  kind             String              // user | primary | npc
+  tier             String              @default("background") // primary | major | recurring | background | crowd
+  character_id     String?             // primary only; nullable, SetNull if library character deleted
+  display_name     String
+  aliases          Json                @default("[]")
+  role_label       String?             // wife, husband, coworker, sister, security, boss
+  gender           String?
+  pronouns         String?
+  avatar_url       String?
+  color_seed       String
+  persona_snapshot String              @db.Text @default("")
+  voice_notes      String              @db.Text @default("")
+  relationship     String              @db.Text @default("")
+  directives       String              @db.Text @default("")
+  status           String              @default("known") // known | nearby | present | phone | offscreen | left | dormant | inactive
+  zone             String?             // showroom floor, office, entrance, phone, outside
+  goal             String              @db.Text @default("")
+  knowledge_notes  String              @db.Text @default("")
+  pinned           Boolean             @default(false)
+  mention_count    Int                 @default(0)
+  speech_count     Int                 @default(0)
+  presence_source  String              @default("seed") // seed | user | model | manual | backfill
+  confidence       Float               @default(1)
+  sort_order       Int                 @default(0)
+  first_seen_seq   Int?
+  last_seen_seq    Int?
+  created_at       DateTime            @default(now())
+  updated_at       DateTime            @updatedAt
+  session          ChatSession         @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  character        Character?          @relation(fields: [character_id], references: [id], onDelete: SetNull)
+  events           SessionActorEvent[]
+  blocks           MessageBlock[]
+
+  @@unique([session_id, actor_key])
+  @@index([session_id, status, sort_order])
+  @@map("session_actor")
+}
+
+model SessionActorEvent {
+  id                String       @id @default(uuid())
+  session_id        String
+  actor_id          String
+  event_type        String       // introduced | entered | exited | offscreen | phone | dormant | renamed | relationship_changed | merged | deactivated
+  effective_seq     Int
+  source_message_id String?
+  payload           Json         @default("{}")
+  source            String       // user | model | manual | system | backfill
+  created_at        DateTime     @default(now())
+  session           ChatSession  @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  actor             SessionActor @relation(fields: [actor_id], references: [id], onDelete: Cascade)
+
+  @@index([session_id, effective_seq])
+  @@index([actor_id, effective_seq])
+  @@map("session_actor_event")
+}
+
+model MessageBlock {
+  id          String        @id @default(uuid())
+  message_id  String
+  actor_id    String?
+  ordinal     Int
+  kind        String        // speech | narration | unknown_speech
+  raw_label   String?
+  content     String        @db.Text
+  diagnostics Json          @default("{}")
+  message     ChatMessage   @relation(fields: [message_id], references: [id], onDelete: Cascade)
+  actor       SessionActor? @relation(fields: [actor_id], references: [id], onDelete: SetNull)
+
+  @@unique([message_id, ordinal])
+  @@index([actor_id])
+  @@map("message_block")
+}
+
+model GenerationRun {
+  id                  String      @id @default(uuid())
+  session_id          String
+  message_id          String?
+  provider_kind       String      @default("openai_compatible")
+  base_url_host       String      @default("")
+  requested_model     String      @default("")
+  returned_model      String?
+  prompt_version      String      @default("legacy-v1")
+  prompt_hash         String      @default("")
+  sampler             Json        @default("{}")
+  prompt_tokens       Int         @default(0)
+  completion_tokens   Int         @default(0)
+  ttft_ms             Int?
+  total_latency_ms    Int?
+  label_coverage      Float?
+  speaker_actor_ids   Json        @default("[]")
+  unknown_labels      Json        @default("[]")
+  invalid_user_block  Boolean     @default(false)
+  finish_reason       String?
+  error_class         String?
+  fallback_used       Boolean     @default(false)
+  cost_usd            Float?
+  cost_source         String      @default("unknown") // provider | estimate | unknown
+  status              String      @default("completed") // completed | failed | aborted
+  created_at          DateTime    @default(now())
+  session             ChatSession @relation(fields: [session_id], references: [id], onDelete: Cascade)
+
+  @@index([session_id, created_at])
+  @@index([message_id])
+  @@map("generation_run")
+}
+
 model UserFact {
-  id           String   @id @default(uuid())
-  user_id      String
-  character_id String
-  session_id   String?
-  subject      String
-  predicate    String
-  object       String   @db.Text
-  raw_fact     String   @db.Text
-  embedding    Unsupported("vector(1024)")?
-  created_at   DateTime @default(now())
+  id                String                        @id @default(uuid())
+  user_id           String
+  character_id      String
+  session_id        String?
+  subject           String
+  predicate         String
+  object            String                        @db.Text
+  raw_fact          String                        @db.Text
+  subject_actor_id  String?
+  object_actor_id   String?
+  scope             String                        @default("session") // user | session | actor_private | shared_scene
+  witness_actor_ids Json                          @default("[]")
+  source_message_id String?
+  source_block_id   String?
+  confidence        Float                         @default(1)
+  status            String                        @default("active") // active | superseded | deleted
+  superseded_by_id  String?
+  embedding         Unsupported("vector(1024)")?
+  created_at        DateTime                      @default(now())
+
   @@index([session_id])
+  @@index([session_id, status])
+  @@index([subject_actor_id])
   @@map("user_facts")
 }

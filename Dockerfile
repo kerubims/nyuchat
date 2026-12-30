@@ -6,8 +6,16 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 COPY prisma ./prisma/
 
-# Install dependencies
-RUN npm ci
+# Install dependencies (skip CUDA EP download & strip unused cross-platform binaries to keep image lean)
+ENV ONNXRUNTIME_NODE_INSTALL=skip
+RUN npm ci \
+  && rm -rf node_modules/onnxruntime-node/bin/napi-v6/darwin \
+            node_modules/onnxruntime-node/bin/napi-v6/win32 \
+            node_modules/onnxruntime-node/bin/napi-v6/linux/arm64 \
+            node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime_providers_cuda.so \
+            node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime_providers_tensorrt.so \
+            node_modules/onnxruntime-web \
+  && npm cache clean --force
 
 # Copy project source
 COPY . .
@@ -25,10 +33,11 @@ RUN if [ -z "$SKIP_MODELS" ]; then \
       && python3 scripts/to_fp16_stream.py; \
     fi
 
-# Generate Prisma Client & Build Next.js
+# Generate Prisma Client & Build Next.js, then prune devDependencies & build cache for a lean runner image
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npx prisma generate
 RUN npm run build
+RUN rm -rf .next/cache && npm prune --omit=dev && node -e "require('@prisma/client'); require('onnxruntime-node')"
 
 # Production runner image
 FROM node:20-bookworm-slim AS runner

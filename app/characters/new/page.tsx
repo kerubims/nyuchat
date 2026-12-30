@@ -16,7 +16,7 @@ export default function NewCharacter() {
     backstory: '',
     key_memories: '',
     scenario: '',
-    response_directives: '1. Keep responses dialogue-dominant (80% dialogue, 20% action tags).\n2. Maintain concise length per turn: 2-4 lines total.\n3. Use natural hesitation (ellipsis..., em-dashes —, trailing thoughts) when flustered or processing.\n4. Format actions in *asterisks* and spoken dialogue as plain text.',
+    response_directives: '1. Keep responses dialogue-dominant (65-80% plain spoken dialogue, brief *asterisk* actions).\n2. Total length 25-50 words, advancing one small beat per turn.\n3. Never use quotation marks around dialogue; never narrate {{user}}.\n4. Keep voice distinct through rhythm, hesitation (... or —), and subtle initiative.',
     example_dialogue: '',
   });
 
@@ -209,7 +209,7 @@ export default function NewCharacter() {
             value={formData.greeting}
             onChange={(e) => setFormData({ ...formData, greeting: e.target.value })}
             rows={3}
-            placeholder='*Leans against the wall, looking at you.* "Well... what do you want?"'
+            placeholder={'*Leans against the wall, looking at you.*\nWell... what do you want?'}
             required
             className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-xs text-zinc-100 outline-none focus:border-zinc-700 resize-none"
           />
@@ -327,7 +327,7 @@ export default function NewCharacter() {
             value={formData.example_dialogue}
             onChange={(e) => setFormData({ ...formData, example_dialogue: e.target.value })}
             rows={4}
-            placeholder="User: {{user}}: What are you doing?\n{{char}}: *Looks away.* Nothing..."
+            placeholder={'[{{char}}]\n*Looks away, fidgeting with a sleeve.*\nNothing... I just waited up.'}
             className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-xs text-zinc-100 outline-none focus:border-zinc-700 resize-none font-mono"
           />
         </div>

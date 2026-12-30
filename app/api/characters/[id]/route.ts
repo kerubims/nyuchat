@@ -39,16 +39,16 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const updated = await prisma.character.update({
       where: { id },
       data: {
-        name,
-        avatar_url: avatar_url || null,
-        gender: gender || 'Not specified',
-        persona,
-        greeting,
-        backstory: backstory || null,
-        key_memories: key_memories || null,
-        scenario: scenario || null,
-        response_directives: response_directives || null,
-        example_dialogue: example_dialogue || null,
+        ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
+        avatar_url: typeof avatar_url === 'string' && avatar_url.trim() ? avatar_url.trim() : null,
+        gender: typeof gender === 'string' && gender.trim() ? gender.trim() : 'Not specified',
+        ...(typeof persona === 'string' ? { persona } : {}),
+        ...(typeof greeting === 'string' ? { greeting } : {}),
+        backstory: typeof backstory === 'string' ? backstory : '',
+        key_memories: typeof key_memories === 'string' ? key_memories : '',
+        scenario: typeof scenario === 'string' ? scenario : '',
+        response_directives: typeof response_directives === 'string' ? response_directives : '',
+        example_dialogue: typeof example_dialogue === 'string' ? example_dialogue : '',
       },
     });
 

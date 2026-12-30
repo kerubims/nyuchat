@@ -9,6 +9,7 @@ interface TokenModalProps {
     promptTokens: number;
     completionTokens: number;
     totalCost: number;
+    costSource?: 'provider' | 'estimate' | 'unknown';
   };
 }
 
@@ -66,7 +67,11 @@ export function TokenModal({ isOpen, onClose, usage }: TokenModalProps) {
           <div className="border-t border-zinc-800 pt-3 flex justify-between items-center">
             <span className="text-zinc-400 font-sans font-medium">Total Cost</span>
             <span className="text-emerald-400 font-bold text-sm">
-              {usage.totalCost < 0.0001 ? '< $0.0001' : `$${usage.totalCost.toFixed(4)}`}
+              {usage.costSource !== 'provider' && usage.totalCost === 0
+                ? 'unknown (no provider rate)'
+                : usage.totalCost < 0.0001
+                  ? '< $0.0001'
+                  : `$${usage.totalCost.toFixed(4)}`}
             </span>
           </div>
         </div>

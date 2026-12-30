@@ -130,7 +130,9 @@ export default function EditCharacter() {
           </Link>
           <div>
             <h1 className="text-xl font-bold tracking-tight">Edit Persona: {formData.name}</h1>
-            <p className="text-xs text-zinc-400">Update persona configuration & backstory.</p>
+            <p className="text-xs text-zinc-400">
+              Update persona configuration & backstory. Existing sessions keep actor snapshots and are not retroactively rewritten.
+            </p>
           </div>
         </div>
 
